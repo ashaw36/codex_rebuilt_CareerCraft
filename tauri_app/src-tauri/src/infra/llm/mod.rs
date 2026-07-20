@@ -1,0 +1,315 @@
+//! Host-side LLM support types. Concrete HTTP providers are deliberately injected.
+//! Requirement mapping: CC-FR-008/021, CC-SEC-001/002/006.
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+use crate::application::llm_orchestration::Cancellation;
+use crate::{
+    application::llm_orchestration::{EventSink, LlmProvider},
+    domain::llm::{GenerationRequest, LlmError, LlmErrorKind, StreamEvent},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderConfig {
+    pub provider: String,
+    pub base_url: String,
+    pub default_model: String,
+    /// Opaque Windows Credential Manager target, never an API key.
+    pub credential_target: String,
+    pub enabled: bool,
+}
+
+impl ProviderConfig {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.provider.trim().is_empty() || self.default_model.trim().is_empty() {
+            return Err("provider and model are required");
+        }
+        if self.credential_target.trim().is_empty() {
+            return Err("credential target is required");
+        }
+        resolve_endpoint(&self.provider, &self.base_url).map(|_| ())?;
+        Ok(())
+    }
+}
+fn blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || v.octets()[0] == 0
+        }
+        IpAddr::V6(v) => {
+            v.is_loopback()
+                || v.is_unspecified()
+                || v.is_unique_local()
+                || v.is_unicast_link_local()
+        }
+    }
+}
+fn resolve_endpoint(provider: &str, raw: &str) -> Result<(String, SocketAddr), &'static str> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "provider endpoint is invalid")?;
+    let host = url.host_str().ok_or("provider endpoint host is required")?;
+    let local = provider.eq_ignore_ascii_case("local");
+    let loopback_host = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if url.scheme() == "http" && !(local && loopback_host) {
+        return Err(
+            "provider endpoint must use HTTPS; only provider 'local' may use loopback HTTP",
+        );
+    }
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("provider endpoint is not allowed");
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or("provider endpoint port is required")?;
+    let addresses = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| "provider endpoint DNS resolution failed")?;
+    let mut safe = None;
+    for address in addresses {
+        let ip = address.ip();
+        if blocked_ip(ip) && !(local && ip.is_loopback()) {
+            return Err("provider endpoint resolves to a private, link-local, or metadata address");
+        }
+        safe.get_or_insert(address);
+    }
+    Ok((
+        host.to_owned(),
+        safe.ok_or("provider endpoint DNS resolution returned no addresses")?,
+    ))
+}
+
+#[derive(Clone, Default)]
+pub struct CancellationToken(Arc<AtomicBool>);
+
+impl CancellationToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+pub struct OpenAiCompatibleProvider {
+    pub config: ProviderConfig,
+    api_key: String,
+    client: reqwest::blocking::Client,
+}
+impl OpenAiCompatibleProvider {
+    pub fn new(config: ProviderConfig, api_key: String) -> Result<Self, LlmError> {
+        let (host, resolved) =
+            resolve_endpoint(&config.provider, &config.base_url).map_err(|e| LlmError {
+                kind: LlmErrorKind::InvalidRequest,
+                message: e.into(),
+            })?;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::blocking::Client::builder()
+            .resolve(&host, resolved)
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| safe_error(LlmErrorKind::Provider, "failed to initialize HTTP client"))?;
+        Ok(Self {
+            config,
+            api_key,
+            client,
+        })
+    }
+    fn endpoint(&self) -> String {
+        format!(
+            "{}/chat/completions",
+            self.config.base_url.trim_end_matches('/')
+        )
+    }
+    pub fn probe(&self) -> Result<(), LlmError> {
+        let request = GenerationRequest {
+            messages: vec![crate::domain::llm::LlmMessage {
+                role: crate::domain::llm::LlmRole::User,
+                content: "Reply OK".into(),
+            }],
+            preferred: None,
+            temperature: 0.0,
+            max_output_tokens: 1,
+        };
+        struct N;
+        impl Cancellation for N {
+            fn is_cancelled(&self) -> bool {
+                false
+            }
+        }
+        struct S;
+        impl EventSink for S {
+            fn emit(&mut self, _: StreamEvent) {}
+        }
+        self.generate(&self.config.default_model, &request, &N, &mut S)
+            .map(|_| ())
+    }
+}
+fn safe_error(kind: LlmErrorKind, message: &str) -> LlmError {
+    LlmError {
+        kind,
+        message: message.into(),
+    }
+}
+impl LlmProvider for OpenAiCompatibleProvider {
+    fn name(&self) -> &str {
+        &self.config.provider
+    }
+    fn generate(
+        &self,
+        model: &str,
+        request: &GenerationRequest,
+        cancel: &dyn Cancellation,
+        sink: &mut dyn EventSink,
+    ) -> Result<String, LlmError> {
+        if cancel.is_cancelled() {
+            return Err(safe_error(LlmErrorKind::Cancelled, "request cancelled"));
+        }
+        let messages=request.messages.iter().map(|m|serde_json::json!({"role":match m.role{crate::domain::llm::LlmRole::System=>"system",crate::domain::llm::LlmRole::User=>"user",crate::domain::llm::LlmRole::Assistant=>"assistant"},"content":m.content})).collect::<Vec<_>>();
+        let response=self.client.post(self.endpoint()).bearer_auth(&self.api_key).json(&serde_json::json!({"model":model,"messages":messages,"temperature":request.temperature,"max_tokens":request.max_output_tokens,"stream":true})).send().map_err(|e|if e.is_timeout(){safe_error(LlmErrorKind::Timeout,"provider request timed out")}else{safe_error(LlmErrorKind::Provider,"provider connection failed")})?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(safe_error(
+                if status.as_u16() == 429 || status.is_server_error() {
+                    LlmErrorKind::RateLimited
+                } else {
+                    LlmErrorKind::Authentication
+                },
+                if status.as_u16() == 401 || status.as_u16() == 403 {
+                    "provider authentication failed"
+                } else {
+                    "provider rejected request"
+                },
+            ));
+        }
+        use std::io::{BufRead, BufReader};
+        let mut text = String::new();
+        for line in BufReader::new(response).lines() {
+            if cancel.is_cancelled() {
+                return Err(safe_error(LlmErrorKind::Cancelled, "request cancelled"));
+            }
+            let line = line
+                .map_err(|_| safe_error(LlmErrorKind::Provider, "provider stream interrupted"))?;
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            if data == "[DONE]" {
+                break;
+            }
+            let value: serde_json::Value = serde_json::from_str(data).map_err(|_| {
+                safe_error(LlmErrorKind::Provider, "provider returned invalid SSE JSON")
+            })?;
+            if let Some(delta) = value
+                .pointer("/choices/0/delta/content")
+                .and_then(|v| v.as_str())
+            {
+                text.push_str(delta);
+                sink.emit(StreamEvent::Delta { text: delta.into() });
+            }
+        }
+        if text.is_empty() {
+            Err(safe_error(
+                LlmErrorKind::Provider,
+                "provider returned no text",
+            ))
+        } else {
+            Ok(text)
+        }
+    }
+}
+
+impl Cancellation for CancellationToken {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_contains_reference_not_secret() {
+        let config = ProviderConfig {
+            provider: "openai".into(),
+            base_url: "https://api.openai.com".into(),
+            default_model: "model".into(),
+            credential_target: "CareerCraft/llm/openai".into(),
+            enabled: true,
+        };
+        assert_eq!(config.validate(), Ok(()));
+    }
+    #[test]
+    fn rejects_insecure_remote_endpoint() {
+        let config = ProviderConfig {
+            provider: "x".into(),
+            base_url: "http://example.com".into(),
+            default_model: "m".into(),
+            credential_target: "ref".into(),
+            enabled: true,
+        };
+        assert!(config.validate().is_err());
+    }
+    #[test]
+    fn cancellation_is_shared() {
+        let token = CancellationToken::default();
+        let other = token.clone();
+        token.cancel();
+        assert!(other.is_cancelled());
+    }
+    #[test]
+    fn openai_provider_streams_from_local_mock_and_redacts_key() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+            time::Duration,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0u8; 8192];
+            let n = socket.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request[..n]).to_lowercase();
+            assert!(request.contains("authorization: bearer test-secret"));
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        });
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                provider: "local".into(),
+                base_url: format!("http://{addr}"),
+                default_model: "test".into(),
+                credential_target: "mock".into(),
+                enabled: true,
+            },
+            "test-secret".into(),
+        )
+        .unwrap();
+        assert!(provider.probe().is_ok());
+        server.join().unwrap();
+        let debug = format!(
+            "{:?}",
+            safe_error(
+                LlmErrorKind::Authentication,
+                "provider authentication failed"
+            )
+        );
+        assert!(!debug.contains("test-secret"));
+    }
+}

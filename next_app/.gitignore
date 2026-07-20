@@ -1,0 +1,9 @@
+.venv/
+.venv-win/
+.test-home/
+build/
+dist/
+release/
+src/*.egg-info/
+__pycache__/
+*.pyc

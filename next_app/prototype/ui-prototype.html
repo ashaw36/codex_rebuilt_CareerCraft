@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CareerCraft Agent — 职业智能体</title>
+  <script src="qwebchannel.js"></script>
+  <link rel="stylesheet" href="assets/styles/app.css">
+</head>
+<body>
+  <div class="app">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">C</div>
+        <span class="brand-text">CareerCraft</span>
+        <span class="brand-version">v0.1</span>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">核心</div>
+        <button class="nav-item active" onclick="switchPage('welcome')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></span>
+          <span>欢迎</span>
+        </button>
+        <button class="nav-item" onclick="switchPage('experiences')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span>
+          <span>经历库</span>
+        </button>
+        <button class="nav-item" onclick="switchPage('personas')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+          <span>角色档案</span>
+        </button>
+        <button class="nav-item" onclick="switchPage('resume')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+          <span>简历生成</span>
+        </button>
+        <button class="nav-item" onclick="switchPage('jobs')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg></span>
+          <span>岗位匹配</span>
+        </button>
+        <button class="nav-item" onclick="switchPage('skills')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
+          <span>技能图谱</span>
+        </button>
+        <button class="nav-item" onclick="switchPage('learning')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>
+          <span>学习路径</span>
+        </button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">系统</div>
+        <button class="nav-item" onclick="switchPage('settings')">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+          <span>设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main class="main">
+      <header class="header">
+        <span class="header-title" id="page-title">欢迎</span>
+        <div class="header-actions">
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- Welcome Page -->
+        <div class="page active" id="page-welcome">
+          <div class="welcome-hero">
+            <h1>CareerCraft Agent</h1>
+            <p>角色档案驱动的职业智能体。管理经历、构建角色、生成简历、匹配岗位 — 全部在一个工作流中完成。</p>
+            <div class="welcome-actions">
+              <button class="btn btn-primary" onclick="switchPage('experiences')">开始录入经历</button>
+              <button class="btn btn-ghost" onclick="switchPage('personas')">查看角色档案</button>
+            </div>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-card">
+              <div class="stat-value" id="stat-experiences">—</div>
+              <div class="stat-label">已录入经历</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="stat-personas">—</div>
+              <div class="stat-label">角色档案</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="stat-matches">—</div>
+              <div class="stat-label">岗位匹配</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="stat-paths">—</div>
+              <div class="stat-label">学习路径</div>
+            </div>
+          </div>
+
+          <div id="welcome-empty-guide" style="display: none; background: var(--bg-tertiary); background: var(--bg-tertiary, var(--bg-surface)); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 24px; margin-top: -8px;">
+            <div style="font-size: 20px; font-weight: 590; color: var(--text-primary); letter-spacing: -0.24px; margin-bottom: 8px;">👋 欢迎使用 CareerCraft Agent</div>
+            <div style="font-size: 14px; color: var(--text-tertiary); line-height: 1.6; margin-bottom: 18px;">你的经历库还是空的，录入经历后即可生成简历和匹配岗位</div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <button class="btn btn-primary" onclick="switchPage('experiences')">✅ 录入第一条经历</button>
+              <button class="btn btn-ghost" onclick="switchPage('experiences')">📄 批量导入</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Experiences Page -->
+        <div class="page" id="page-experiences">
+          <div class="split">
+            <div class="split-left">
+              <div class="toolbar">
+                <span class="section-title">经历库</span>
+                <div class="toolbar-spacer"></div>
+                <button class="btn btn-ghost btn-sm" onclick="toggleImportPanel()">批量导入</button>
+                <button class="btn btn-primary btn-sm" onclick="newExperience()">+ 新建</button>
+              </div>
+              <div id="import-panel" style="display: none; margin-bottom: 16px; padding: 16px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-standard); border-radius: var(--radius-md);">
+                <div class="form-group">
+                  <label class="form-label">格式</label>
+                  <select class="form-select" id="import-format" style="width: 160px;">
+                    <option value="markdown">Markdown</option>
+                    <option value="text">纯文本</option>
+                    <option value="json">JSON</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">粘贴内容</label>
+                  <textarea class="form-textarea" id="import-content" rows="6" placeholder="在此粘贴经历内容..."></textarea>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">或选择文件 (.md, .txt, .json, .pdf, .doc, .docx)</label>
+                  <input type="file" id="import-file" accept=".md,.txt,.json,.pdf,.doc,.docx" style="color: var(--text-secondary); font-size: 13px;" onchange="handleImportFile(this)">
+                </div>
+                <div class="toolbar" style="margin-bottom: 0;">
+                  <button class="btn btn-primary btn-sm" onclick="submitImport()">开始导入</button>
+                  <button class="btn btn-ghost btn-sm" onclick="toggleImportPanel()">取消</button>
+                </div>
+              </div>
+              <div class="exp-list" id="exp-list-container">
+                <div style="color: var(--text-tertiary); padding: 24px; text-align: center;">加载中...</div>
+              </div>
+            </div>
+
+            <div class="split-right" id="exp-detail-panel">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title" id="exp-card-title">请选择经历</div>
+                    <div class="card-meta" id="exp-card-meta"></div>
+                  </div>
+                  <div class="exp-tags" id="exp-card-tags"></div>
+                </div>
+                <div class="card-body">
+                  <p id="exp-card-body"></p>
+                </div>
+              </div>
+
+              <div style="margin-top: 16px;">
+                <input type="hidden" id="exp-form-id">
+                <div class="form-group">
+                  <label class="form-label">项目名称</label>
+                  <input class="form-input" id="exp-form-title" type="text" placeholder="项目名称">
+                </div>
+                <div class="grid-2">
+                  <div class="form-group">
+                    <label class="form-label">职位</label>
+                    <input class="form-input" id="exp-form-role" type="text" placeholder="职位">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">公司/组织</label>
+                    <input class="form-input" id="exp-form-company" type="text" placeholder="公司">
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">项目描述</label>
+                  <textarea class="form-textarea" id="exp-form-description" placeholder="描述你的职责和成果..."></textarea>
+                </div>
+                <div class="grid-2">
+                  <div class="form-group">
+                    <label class="form-label">开始时间</label>
+                    <input class="form-input" id="exp-form-start" type="text" placeholder="2024-01">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">结束时间</label>
+                    <input class="form-input" id="exp-form-end" type="text" placeholder="至今">
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">技能标签 (逗号分隔)</label>
+                  <input class="form-input" id="exp-form-skills" type="text" placeholder="Python, SQL, 产品规划">
+                </div>
+                <div class="toolbar" style="margin-top: 8px;">
+                  <button class="btn btn-primary" onclick="saveCurrentExperience()">保存</button>
+                  <button class="btn btn-ghost" onclick="deleteCurrentExperience()">删除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Personas Page -->
+        <div class="page" id="page-personas">
+          <div class="split">
+            <div class="split-left">
+              <div class="toolbar">
+                <span class="section-title">角色档案</span>
+                <div class="toolbar-spacer"></div>
+                <button class="btn btn-primary btn-sm" onclick="createNewPersona()">+ 新建角色</button>
+              </div>
+              <div class="exp-list" id="persona-list-container">
+                <div style="color: var(--text-tertiary); padding: 24px; text-align: center;">加载中...</div>
+              </div>
+            </div>
+            <div class="split-right">
+              <div class="card">
+                <input type="hidden" id="persona-form-id">
+                <div class="form-group">
+                  <label class="form-label">角色名称</label>
+                  <input class="form-input" id="persona-form-name" type="text" placeholder="角色名称">
+                </div>
+                <div class="form-group">
+                  <label class="form-label">身份声明</label>
+                  <textarea class="form-textarea" id="persona-form-identity" placeholder="描述你的职业身份..."></textarea>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">语气风格</label>
+                  <select class="form-select" id="persona-form-tone">
+                    <option value="business_insight">business_insight</option>
+                    <option value="data_driven">data_driven</option>
+                    <option value="technical_deep">technical_deep</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">目标岗位</label>
+                  <input class="form-input" id="persona-form-targets" type="text" placeholder="产品经理, 供应链PM">
+                </div>
+                <div class="form-group" style="margin-top: 16px;">
+                  <div class="section-subtitle" style="margin-bottom: 10px;">经历适配度 (Fit Score)</div>
+                  <div id="persona-fit-scores" style="font-size: 13px; color: var(--text-tertiary);">
+                    选择角色后加载...
+                  </div>
+                </div>
+                <div class="toolbar">
+                  <button class="btn btn-primary" onclick="saveCurrentPersona()">保存角色</button>
+                  <button class="btn btn-ghost" onclick="deleteCurrentPersona()">删除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Resume Page -->
+        <div class="page" id="page-resume">
+          <div class="toolbar">
+            <span class="section-title">简历生成</span>
+            <div class="toolbar-spacer"></div>
+            <select class="form-select" id="resume-persona-select" style="width: 160px;">
+              <option value="">加载中...</option>
+            </select>
+            <select class="form-select" id="resume-template-select" style="width: 120px;">
+              <option value="modern">modern</option>
+              <option value="classic">classic</option>
+              <option value="minimal">minimal</option>
+              <option value="tech">tech</option>
+              <option value="外企">外企</option>
+            </select>
+            <button class="btn btn-primary btn-sm" onclick="generateResumeForSelectedPersona()">生成简历</button>
+            <button class="btn btn-ghost btn-sm" onclick="exportResumeMarkdown()">导出 Markdown</button>
+            <button class="btn btn-primary btn-sm" onclick="exportResumePDF()">导出 PDF</button>
+          </div>
+          <div class="grid-2">
+            <div>
+              <div class="section-subtitle" id="resume-subtitle">选择角色并生成简历预览</div>
+              <div class="resume-preview" id="resume-preview-content">
+                <p style="color: var(--text-tertiary); text-align: center;">选择角色并点击「生成简历」查看预览</p>
+              </div>
+            </div>
+            <div>
+              <div class="section-subtitle">技能覆盖分析</div>
+              <div class="card" style="margin-bottom: 12px;">
+                <div class="card-title">已覆盖技能</div>
+                <div style="margin-top: 10px;" id="resume-covered-skills">
+                  <span class="pill">请先生成简历</span>
+                </div>
+              </div>
+              <div class="card" style="margin-bottom: 12px;">
+                <div class="card-title">缺失技能</div>
+                <div style="margin-top: 10px;" id="resume-missing-skills">
+                  <span class="pill">请先生成简历</span>
+                </div>
+                <button class="btn btn-primary" style="margin-top: 14px; width: 100%;" onclick="goToLearningPath()">生成学习路径</button>
+              </div>
+              <!-- 对话式调优 -->
+              <div class="card" style="margin-bottom: 12px;">
+                <div class="card-title">💬 对话式调优</div>
+                <div style="margin-top: 10px;">
+                  <textarea id="refine-instruction" class="form-textarea" rows="2" placeholder="输入调优指令，例如：更偏技术、强化数据能力..."></textarea>
+                  <button class="btn btn-primary" style="margin-top: 8px; width: 100%;" onclick="chatRefineResume()">✨ 生成调优版本</button>
+                </div>
+                <div id="refine-history" style="margin-top: 10px; display: none;">
+                  <div style="font-size: 12px; color: var(--text-quaternary); margin-bottom: 6px;">历史记录</div>
+                  <div id="refine-history-list"></div>
+                </div>
+                <div id="refine-result" style="margin-top: 10px; display: none;">
+                  <div style="font-size: 12px; color: var(--text-quaternary); margin-bottom: 6px;">调优结果</div>
+                  <div id="refine-result-content" class="resume-preview" style="padding: 16px; font-size: 13px; max-height: 300px; overflow: auto;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Jobs Page -->
+        <div class="page" id="page-jobs">
+          <div class="toolbar">
+            <span class="section-title">岗位匹配</span>
+            <div class="toolbar-spacer"></div>
+            <select id="job-persona-select" class="form-select" style="width:180px; margin-right:8px;">
+              <option value="">加载中...</option>
+            </select>
+          </div>
+
+          <!-- JD 粘贴区 -->
+          <div class="card" style="margin-bottom: 16px;">
+            <div class="card-title">粘贴岗位描述 (JD)</div>
+            <textarea id="jd-input" class="form-input" rows="4" placeholder="在此粘贴岗位描述文本..."></textarea>
+            <div class="toolbar" style="margin-top: 12px;">
+              <button class="btn btn-primary btn-sm" onclick="parseAndMatch()">解析并匹配</button>
+            </div>
+            <div id="jd-parse-status" style="margin-top: 8px; font-size: 13px; color: var(--text-tertiary);"></div>
+          </div>
+
+          <!-- 岗位列表 -->
+          <div id="jobs-list-container"></div>
+
+          <!-- 匹配详情模态框 -->
+          <div id="match-detail-panel" class="card" style="margin-top: 16px; display: none;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <div class="card-title" id="match-detail-title">匹配详情</div>
+              <button class="btn btn-ghost btn-sm" onclick="closeMatchDetail()">✕ 关闭</button>
+            </div>
+            <div id="match-detail-content"></div>
+
+            <!-- 修饰简历区 -->
+            <div style="margin-top: 16px; border-top: 1px solid var(--border-subtle); padding-top: 16px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div class="card-title" style="font-size: 14px;">简历修饰 (针对此岗位)</div>
+                <button class="btn btn-primary btn-sm" id="reframe-btn" onclick="reframeResume()">✨ 修饰简历</button>
+              </div>
+              <div id="reframe-status" style="font-size: 13px; color: var(--text-tertiary); margin-bottom: 8px;"></div>
+              <div id="reframe-results"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Settings Page -->
+        <div class="page" id="page-settings">
+          <div class="section-title">设置</div>
+          <div>
+            <div class="card" style="max-width: 640px;">
+              <div class="card-title">LLM 配置</div>
+              <div style="margin-top: 16px;">
+                <!-- Provider 选择 / 添加 -->
+                <div class="form-group">
+                  <label class="form-label">当前 Provider</label>
+                  <div style="display: flex; gap: 8px;">
+                    <select class="form-select" id="settings-provider-select" onchange="selectProviderToEdit()" style="flex: 1;">
+                      <option value="">加载中...</option>
+                    </select>
+                    <button class="btn btn-ghost btn-sm" onclick="addNewProvider()">+ 添加</button>
+                    <button class="btn btn-ghost btn-sm" onclick="removeCurrentProvider()" style="color: #e74c3c;">删除</button>
+                  </div>
+                </div>
+
+                <div id="provider-edit-form">
+                  <div class="form-group">
+                    <label class="form-label">Provider 名称</label>
+                    <input class="form-input" id="settings-provider-name" type="text" placeholder="如 tongyi / openai">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">Base URL</label>
+                    <input class="form-input" id="settings-base-url" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">默认模型</label>
+                    <input class="form-input" id="settings-model" type="text" placeholder="如 qwen-max / gpt-4o / 自定义模型名">
+                    <div style="font-size: 12px; color: var(--text-quaternary); margin-top: 4px;">支持任意 OpenAI 兼容 API 的模型名称</div>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">API Key</label>
+                    <input class="form-input" id="settings-api-key" type="password" placeholder="留空则保留原值">
+                    <div style="font-size: 12px; color: var(--text-quaternary); margin-top: 4px;">已保存的 Key 不会显示</div>
+                  </div>
+                  <div class="form-group" style="display: flex; align-items: center; gap: 8px;">
+                    <input type="checkbox" id="settings-enabled" style="width: 16px; height: 16px;">
+                    <label for="settings-enabled" style="font-size: 13px; color: var(--text-secondary); cursor: pointer;">启用此 Provider</label>
+                  </div>
+                </div>
+
+                <div class="form-group" style="margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border-subtle);">
+                  <label class="form-label">默认 Provider</label>
+                  <select class="form-select" id="settings-default-provider">
+                    <option value="">加载中...</option>
+                  </select>
+                </div>
+
+                <div class="toolbar" style="margin-top: 16px;">
+                  <button class="btn btn-primary" onclick="saveSettings()">保存配置</button>
+                  <button class="btn btn-ghost" onclick="testLLMConnection()">测试连接</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- Skills Page -->
+        <div class="page" id="page-skills">
+          <div class="toolbar">
+            <span class="section-title">技能图谱</span>
+            <div class="toolbar-spacer"></div>
+            <input class="form-input" id="skill-search" type="text" placeholder="搜索技能..." style="width: 200px;" oninput="searchSkillsRealtime(this.value)">
+            <select class="form-select" id="skill-category-filter" style="width: 120px;" onchange="filterSkillsByCategory()">
+              <option value="">全部</option>
+              <option value="产品">产品</option>
+              <option value="技术">技术</option>
+              <option value="管理">管理</option>
+              <option value="行业">行业</option>
+            </select>
+          </div>
+          <div id="skills-container" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px;">
+            <div style="color: var(--text-tertiary); padding: 24px; text-align: center; grid-column: 1 / -1;">加载中...</div>
+          </div>
+        </div>
+
+        <!-- Learning Page -->
+        <div class="page" id="page-learning">
+          <div class="toolbar">
+            <span class="section-title">学习路径</span>
+            <div class="toolbar-spacer"></div>
+            <input class="form-input" id="learning-skill-input" type="text" placeholder="输入技能名称..." style="width: 200px;">
+            <button class="btn btn-primary btn-sm" onclick="generateLearningPath()">生成路径</button>
+          </div>
+          <div style="display: flex; gap: 8px; margin: 0 0 16px 0; flex-wrap: wrap;">
+            <button class="btn btn-ghost btn-sm" id="lp-filter-all" onclick="filterLearningPaths('all')" style="font-weight: 600; background: var(--bg-tertiary);">全部来源</button>
+            <button class="btn btn-ghost btn-sm" onclick="loadLearningPathsBySource()">刷新列表</button>
+          </div>
+          <div id="learning-resources-container">
+            <div style="color: var(--text-tertiary); padding: 24px; text-align: center;">输入技能名称并点击「生成路径」，或点击「刷新列表」查看已有路径</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Skill Detail Modal -->
+  <div id="skill-modal" class="skill-modal-overlay" onclick="if(event.target===this)closeSkillModal()">
+    <div class="skill-modal">
+      <button class="skill-modal-close" onclick="closeSkillModal()">×</button>
+      <div class="skill-modal-title" id="skill-modal-title"></div>
+      <div class="skill-modal-tag" id="skill-modal-tag"></div>
+      <div class="skill-modal-desc" id="skill-modal-desc"></div>
+      <div class="skill-modal-section" id="skill-modal-prereqs" style="display:none;">
+        <div class="skill-modal-section-title">前置技能</div>
+        <div class="skill-modal-pills" id="skill-modal-prereqs-list"></div>
+      </div>
+      <div class="skill-modal-section" id="skill-modal-related" style="display:none;">
+        <div class="skill-modal-section-title">关联技能</div>
+        <div class="skill-modal-pills" id="skill-modal-related-list"></div>
+      </div>
+      <div class="skill-modal-section" id="skill-modal-learning" style="display:none;">
+        <div class="skill-modal-section-title">学习资源</div>
+        <div id="skill-modal-learning-list" style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;"></div>
+      </div>
+      <div class="skill-modal-actions">
+        <button class="btn btn-primary" id="skill-modal-path-btn" onclick="generatePathFromModal()">生成学习路径</button>
+        <button class="btn btn-ghost" onclick="closeSkillModal()">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Loading Overlay -->
+  <div id="global-loading" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 9999; align-items: center; justify-content: center; flex-direction: column; gap: 16px;">
+    <div style="width: 40px; height: 40px; border: 3px solid rgba(255,255,255,0.1); border-top-color: var(--accent-brand); border-radius: 50%; animation: spin 1s linear infinite;"></div>
+    <div id="loading-text" style="color: var(--text-secondary); font-size: 14px;">加载中...</div>
+  </div>
+  <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+
+  <!-- Global Error Box -->
+  <div id="global-error" style="display: none; position: fixed; top: 16px; right: 16px; max-width: 360px; background: var(--bg-elevated); border: 1px solid rgba(231,76,60,0.3); border-radius: var(--radius-md); padding: 16px; z-index: 10000; box-shadow: var(--shadow-dialog);">
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
+      <div style="font-weight: 600; color: #e74c3c; font-size: 14px;">⚠️ 操作失败</div>
+      <button onclick="hideError()" style="background: none; border: none; color: var(--text-tertiary); cursor: pointer; font-size: 16px; line-height: 1;">×</button>
+    </div>
+    <div id="error-message" style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-bottom: 8px;"></div>
+    <div id="error-suggestion" style="font-size: 12px; color: var(--text-tertiary); line-height: 1.5; padding-top: 8px; border-top: 1px solid var(--border-subtle); display: none;"></div>
+  </div>
+
+  <script src="assets/js/api/desktop-adapter.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>

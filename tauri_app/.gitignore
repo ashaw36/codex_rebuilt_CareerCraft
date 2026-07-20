@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+src-tauri/target/
+src-tauri/target-*/
+startup-*.log
+*.manifest
+
