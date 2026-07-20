@@ -1,5 +1,7 @@
 # CareerCraft Agent — PRD 需求文档 v1.0
 
+> **文档状态：历史需求基线。** 后续 Sprint 已调整 UI 架构、入口和部分交互；当前运行方式与已交付能力以根目录 `README.md`、`INDEX.md` 和代码为准。
+
 > **For Hermes:** 本 PRD 供编码代理（Codex/Claude Code）执行使用。任何不清晰之处，代理应终止并提问。  
 > **对应分析:** `../phase1/01-market-research.md`, `02-tech-research.md`, `03-requirements-analysis.md`
 

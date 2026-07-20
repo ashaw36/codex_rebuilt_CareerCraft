@@ -1,5 +1,7 @@
 # CareerCraft Agent — Sprint 9-10 开发计划
 
+> **文档状态：已完成的历史计划。** 后续已删除旧原生 GUI，仅保留 WebView；当前入口和实现状态以根目录 `README.md` 与 `INDEX.md` 为准。
+
 > 阶段代号：**体验闭环**（Experience Loop）
 > 北极星指标：**完成所有 P0-P3 待办项，WebView 前端完全可用，用户无需终端即可跑通完整链路**
 

@@ -1,5 +1,7 @@
 # CareerCraft Agent — Epic & Story 拆分 v1.0
 
+> **文档状态：历史交付基线。** 本文保留初始 Epic/Story 拆分，已完成情况和后续新增范围以 `INDEX.md` 与 Sprint 11-13 记录为准。
+
 > Phase 3 产出 | 子代球：架构师代球
 
 ## Sprint 分配总览

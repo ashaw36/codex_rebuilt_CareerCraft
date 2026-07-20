@@ -1,109 +1,74 @@
-# CareerCraft 修改任务
+# CareerCraft UX 修复批次完成记录
 
-请对 CareerCraft 项目做以下 3 个修改，所有文件路径均相对于 /mnt/d/workplace_for_hermes/career-agent/。
+> 日期：2026-07-20
+>
+> 状态：✅ 已完成
+>
+> 对应提交：`81ec8ef`、`cde9b49`、`7342748`、`ad4587e`
+>
+> 最近记录的回归基线：149 项测试全部通过
 
-## 1. 经历库明细表简化（只保留项目名称）
+本文原为 5 项修改任务清单。相关修改已经落地，现保留为验收与追溯记录，不再作为待办清单。
 
-**File:** `prototype/ui-prototype.html`
-**Location:** `renderExperiences` 函数，约第 1414 行
+## 完成内容
 
-当前列表项显示了技能标签，把项目名称挡住了。需要删掉技能标签部分，只保留项目名称。
+### 1. 修复岗位删除
 
-当前代码：
-```javascript
-        div.innerHTML =
-          '<div class="exp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></div>' +
-          '<div class="exp-info">' +
-            '<div class="exp-title">' + escapeHtml(item.title || '') + '</div>' +
-          '</div>' +
-          '<div class="exp-tags">' + (item.skills || []).slice(0,3).map(function(s){ return '<span class="pill">' + escapeHtml(s) + '</span>'; }).join('') + '</div>';
-```
+- 修复 UUID 直接拼入 `onclick` 导致的 JavaScript 语法错误。
+- 使用安全的字符串序列化传递岗位 ID。
+- 确认删除动作通过 `pybridge.deleteJob` 调用后端，并在成功后刷新列表。
 
-修改为：
-```javascript
-        div.innerHTML =
-          '<div class="exp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></div>' +
-          '<div class="exp-info">' +
-            '<div class="exp-title">' + escapeHtml(item.title || '') + '</div>' +
-          '</div>';
-```
+涉及文件：`prototype/ui-prototype.html`
 
-## 2. 修复岗位匹配简历修饰的 SQLAlchemy lazy load 错误
+### 2. 修复经历重述 lazy-load 异常
 
-**File:** `src/services/jd_reframe_engine.py`
-**Location:** `reframe_experiences_for_job` 函数，约第 86 行
+- 查询重述结果时预加载关联的 `experience`。
+- 保存后重新查询 ORM 对象，避免 Session 关闭后触发延迟加载。
+- API 序列化层增加防御性处理，避免单条异常破坏整个响应。
 
-错误信息：`Parent instance <JobMatchExperienceReframe at 0x...> is not bound to a Session; lazy load operation of attribute 'experience' cannot proceed`
+涉及文件：
 
-原因：查询 `JobMatchExperienceReframe` 时没有 `selectinload(JobMatchExperienceReframe.experience)`，导致返回结果后外部访问 `.experience` 时 session 已关闭。
+- `src/services/jd_reframe_engine.py`
+- `src/ui/webview/api_handler.py`
 
-当前代码：
-```python
-                existing = await session.execute(
-                    select(JobMatchExperienceReframe).where(
-                        JobMatchExperienceReframe.job_match_id == match_id
-                    )
-                )
-```
+### 3. 补齐岗位描述和技能匹配
 
-修改为：
-```python
-                existing = await session.execute(
-                    select(JobMatchExperienceReframe)
-                    .options(selectinload(JobMatchExperienceReframe.experience))
-                    .where(
-                        JobMatchExperienceReframe.job_match_id == match_id
-                    )
-                )
-```
+- 匹配详情返回并展示用户提交的岗位描述。
+- JobMatcher 使用 LLM 提取 JD 技能要求。
+- LLM 不可用或响应异常时，降级为 `parsed_skills` 和文本关键词匹配。
+- 修复技能抽取结果为空及数组越界防护问题。
 
-## 3. 技能 Gap 雷达图换成用户上传的岗位描述
+涉及文件：
 
-**需要修改两个文件：**
+- `src/services/job_matcher.py`
+- `src/ui/webview/api_handler.py`
+- `prototype/ui-prototype.html`
 
-### 3a. 后端添加岗位描述字段
+### 4. 简化岗位列表
 
-**File:** `src/ui/webview/api_handler.py`
-**Location:** `_match_to_dict` 函数，约第 366-387 行
+- 移除岗位列表前的分数圆圈。
+- 清理不再使用的雷达图和状态圆圈 CSS/JavaScript。
 
-在返回字典中添加 `job_description` 字段：
+涉及文件：`prototype/ui-prototype.html`
 
-在第 385 行附近（`"job_title": ...` 之后或之前）添加：
-```python
-            "job_description": getattr(job_desc, "raw_description", "") or getattr(job_desc, "description", "") or "",
-```
+### 5. 简化学习路径页面
 
-### 3b. 前端删掉雷达图、换成岗位描述展示
+- 仅保留“全部来源”和“刷新列表”。
+- 按 `created_at` 倒序展示，最新记录优先。
+- 移除只显示前三项的限制，完整展示学习资源。
 
-**File:** `prototype/ui-prototype.html`
-**Location:** 岗位匹配详情面板，约第 2090 行
-
-当前代码：
-```javascript
-            '<div class="skill-radar-section">' +
-              '<div class="card-title" style="font-size: 14px;">技能 Gap 雷达图</div>' +
-              '<div id="skill-radar-container"></div>' +
-            '</div>' +
-```
-
-修改为：
-```javascript
-            '<div style="margin-bottom: 12px;">' +
-              '<div style="margin-bottom: 8px;"><strong>岗位描述:</strong></div>' +
-              '<div style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; max-height: 200px; overflow-y: auto; padding: 10px; background: rgba(255,255,255,0.02); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);">' + escapeHtml(m.job_description || '暂无岗位描述') + '</div>' +
-            '</div>' +
-```
-
----
+涉及文件：`prototype/ui-prototype.html`
 
 ## 验证
 
-修改完成后，运行测试：
+历史验收命令：
+
 ```bash
 .venv/bin/pytest tests/ -q
 ```
 
-确保 149 个测试通过。然后提交：
-```bash
-git add -A && git commit -m "fix: 经历库简化显示+修复lazy load+雷达图换岗位描述"
-```
+历史结果：`149 passed`。后续修改应重新执行当前 README 中的测试命令，不应把该历史结果视为永久有效。
+
+## 后续任务入口
+
+当前项目没有单独维护中的根级待办清单。新任务应创建新的任务记录或 Issue；项目状态和变更历史统一查看 [`INDEX.md`](INDEX.md)。

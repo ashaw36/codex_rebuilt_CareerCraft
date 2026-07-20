@@ -1,7 +1,9 @@
 # CareerCraft Agent — 项目单点入口
 
 > 基于 BMad 框架开发 | 个人职业智能体 | 角色档案驱动
-> 当前阶段：**Sprint 13 完成 — LLM 配置自定义化** — P0✅ P1✅ P2✅ P3✅ | 149 tests passed | 多 Provider 管理 | 自定义 base_url + 模型名 | 应用偏好已删除
+> 当前阶段：**Sprint 13 已完成，进入稳定性与体验打磨** | 最近记录的回归基线：149 tests passed | 唯一入口：`python -m src.main_webview`
+
+> 本文件是项目全景和变更索引。安装、运行与配置以 `README.md` 为准；历史 PRD、架构和 Sprint 文档保留当时语境，不自动代表当前实现。
 
 ## 🔒 已锁定决策（Decision Lock）
 
@@ -43,62 +45,42 @@ CareerCraft Agent 是一个**角色档案驱动的个人职业智能体**，运�
 | **Phase 1 — 分析** | ✅ 已完成 | 市场调研、技术预研、需求分析 |
 | **Phase 2 — 规划** | ✅ 已完成 | PRD v1.0（含P0/P1/P2、验收标准、用户旅程） |
 | **Phase 3 — 方案** | ✅ 已完成 | 架构设计 v1.0、Epic/Story 拆分、就绪检查 |
-|| **Sprint 1 (Week 1-2)** | ✅ 已完成 | 项目骨架、数据库ORM、LLM路由、安全存储 |
-|| **Sprint 2 (Week 3-4)** | ✅ 已完成 | 经历管理服务、角色引擎、Fit Score 计算 |
-|| **Sprint 3 (Week 5-6)** | ✅ 已完成 | 简历生成引擎（Jinja2+Fit Score排序）、对话引擎（意图识别） |
-|| **Sprint 4 (Week 7-8)** | ✅ 已完成 | JD解析服务、经历重述引擎、多模型容错降级、JobMatcher |
-|| **Sprint 5 (Week 9-10)** | ✅ 已完成 | 岗位匹配算法、Gap分析、学习路径推荐（learning_recommender） |
-|| **Sprint 6 (Week 11-12)** | ✅ 已完成 | GUI完善（经历/角色/简历/岗位页面）、Polish、测试补齐 |
-|||| **Sprint 7-8 (Week 15-18)** | ✅ 已完成 | 岗位匹配增强+JD修饰、WebView全页面动态化、e2e测试补齐、BMAD文档更新 |
-|||| **Sprint 9-10 (Week 19-22)** | ✅ 已完成 | P0✅ P1✅ P2✅ P3✅ | 126测试通过 |
-||||| **Sprint 11 (Week 23-24)** | ✅ 已完成 | PDF导出 + Fit Score覆盖 + 重述编辑重置 | 149测试通过 |
-|||||| **Sprint 12 (Week 25-26)** | ✅ 已完成 | 51技能节点资源补充 + 学习路径真实链接 + 来源分类 + WebView外部跳转 | 149测试通过 |
-||||||| **Sprint 13 (Week 27)** | ✅ 已完成 | LLM配置自定义化 + SecureStorage链路打通 + 数据库Schema自动修复 + 学习路径错误处理改进 | 149测试通过 |
+| **Sprint 1 (Week 1-2)** | ✅ 已完成 | 项目骨架、数据库 ORM、LLM 路由、安全存储 |
+| **Sprint 2 (Week 3-4)** | ✅ 已完成 | 经历管理服务、角色引擎、Fit Score 计算 |
+| **Sprint 3 (Week 5-6)** | ✅ 已完成 | 简历生成引擎、对话引擎 |
+| **Sprint 4 (Week 7-8)** | ✅ 已完成 | JD 解析、经历重述、多模型降级、JobMatcher |
+| **Sprint 5 (Week 9-10)** | ✅ 已完成 | 岗位匹配、Gap 分析、学习路径推荐 |
+| **Sprint 6 (Week 11-12)** | ✅ 已完成 | GUI 完善、体验优化、测试补齐 |
+| **Sprint 7-8 (Week 15-18)** | ✅ 已完成 | 岗位匹配增强、JD 修饰、WebView 动态化、E2E 测试 |
+| **Sprint 9-10 (Week 19-22)** | ✅ 已完成 | P0-P3、打包与技能图谱，阶段基线 126 项测试 |
+| **Sprint 11 (Week 23-24)** | ✅ 已完成 | PDF 导出、Fit Score 覆盖、重述编辑，阶段基线 149 项测试 |
+| **Sprint 12 (Week 25-26)** | ✅ 已完成 | 学习资源、学习路径分类、WebView 外链，阶段基线 149 项测试 |
+| **Sprint 13 (Week 27)** | ✅ 已完成 | LLM 配置、安全存储、Schema 修复、UX 修复，阶段基线 149 项测试 |
 
 ## 📁 核心文件清单
 
-### 稳定知识树 `docs/`
+### 文档与历史基线
 | 路径 | 说明 |
 |-------|------|
-| `_bmad-output/planning-artifacts/prd/PRD_v1.0.md` | 需求文档 |
-| `_bmad-output/planning-artifacts/architecture/ARCH_v1.0.md` | 架构设计 |
-| `_bmad-output/planning-artifacts/epics/EPICS_v1.0.md` | Epic/Story 拆分 |
-| `_bmad-output/planning-artifacts/phase1/` | Phase 1 三份调研报告 |
+| `README.md` | 当前安装、运行、配置和能力说明 |
+| `TASK.md` | 最近 UX 修复批次的完成记录 |
+| `_bmad-output/planning-artifacts/prd/PRD_v1.0.md` | 历史需求基线 |
+| `_bmad-output/planning-artifacts/architecture/ARCH_v1.0.md` | 历史架构基线 |
+| `_bmad-output/planning-artifacts/epics/EPICS_v1.0.md` | 历史 Epic/Story 拆分 |
+| `_bmad-output/planning-artifacts/phase1/` | Phase 1 调研档案 |
 
-### 源代码 `src/`
-| 路径 | 行数 | 说明 |
-|-------|------|------|
-| `src/models/entities.py` | 254 | 7张核心ORM表（已扩展JobDesc/JobMatch/LearningPath） |
-| `src/models/database.py` | 70 | 异步SQLite引擎、WAL模式 |
-| `src/config/settings.py` | 154 | Pydantic Settings + YAML配置 |
-| `src/llm/router.py` | 300+ | LLM路由器，多模型自动降级 + 重试装饰器（指数退避） |
-| `src/llm/prompts/*.py` | 183 | LLM Prompt模板（job_parsing、retelling、job_matching） |
-| `src/services/experience_manager.py` | 248 | 经历CRUD、对话式录入、冲突检测 |
-| `src/services/persona_engine.py` | 240 | 角色CRUD、Fit Score计算 |
-| `src/services/resume_builder.py` | 166 | 简历渲染引擎（Jinja2模板） |
-| `src/services/conversation_engine.py` | 100 | 自然语言意图识别 |
-| `src/services/job_parser.py` | 236 | JD解析服务（模板+LLM回退） |
-| `src/services/retelling_engine.py` | 247 | 经历重述引擎（归纳+扩展两模式） |
-| `src/services/job_matcher.py` | 376 | 岗位匹配器（规则算法：技能60%、经验30%、其他10%） |
-| `src/services/learning_recommender.py` | 294 | 学习路径推荐（LLM回退+本地模板库） |
-| `src/services/pdf_exporter.py` | 242 | PDF简历导出服务（fpdf2） |
-| `src/services/import_parser.py` | 372 | 经历批量导入解析器（Markdown/文本/JSON） |
-|| `src/services/jd_reframe_engine.py` | 331 | JD经历修饰引擎（为岗位匹配生成经历修饰版本） |
-|| `src/services/skill_graph.py` | 200+ | 技能图谱管理（50节点加载、搜索、关联分析） |
-|| `src/data/skill_graph.json` | 50节点 | 预置技能图谱：产品(15)+技术(15)+管理(10)+行业(10) |
-|| `src/crawlers/base.py` | 180+ | 爬虫基类（Playwright封装+UA轮换+Cookie复用+Stealth） |
-| `src/crawlers/boss_zhipin.py` | 141 | Boss直聘爬虫 |
-| `src/crawlers/jd_crawler.py` | 80 | JD爬虫存根（Mock模式） |
-||| `src/ui/webview/bridge.py` | 280 | QWebChannel Python桥接（23个API端点） |
-||| `src/ui/webview/webview_window.py` | 110 | WebView主窗口（QWebEngineView + DevTools） |
-||| `src/ui/webview/api_handler.py` | 610 | 同步API适配层（异步Service → 同步Bridge） |
-|| `src/ui/webview/__init__.py` | 6 | WebView模块导出 |
-|| `src/main_webview.py` | 35 | 应用入口（WebView） |
-|| `src/utils/security.py` | 186 | API Key加密存储（keyring/Fernet） |
-|| `prototype/ui-prototype.html` | 1,600 | Linear深色风格HTML原型（8页面 + JS桥接） |
-|| `prototype/qwebchannel.js` | 456 | Qt WebChannel JS库 |
-
-|**总代码量：~4,300 行（不含测试）**
+### 核心代码
+| 路径 | 说明 |
+|------|------|
+| `src/main_webview.py` | 唯一桌面入口 |
+| `src/models/` | ORM、异步 SQLite 和轻量 Schema 迁移 |
+| `src/config/` | Pydantic Settings 与 Provider 配置 |
+| `src/llm/` | LLM 路由、自动降级、重试与 Prompt |
+| `src/services/` | 经历、角色、简历、岗位、重述、学习路径等业务服务 |
+| `src/ui/webview/` | QWebChannel Bridge、API 适配和 WebView 窗口 |
+| `src/ui/templates/resume/` | 5 套简历模板 |
+| `src/data/skill_graph.json` | 预置技能图谱与学习资源 |
+| `prototype/ui-prototype.html` | WebView 单页前端 |
 
 ### 测试 `tests/`
 | 路径 | 说明 |
@@ -114,12 +96,10 @@ CareerCraft Agent 是一个**角色档案驱动的个人职业智能体**，运�
 | `tests/test_pdf_exporter.py` | PDF导出服务测试 |
 | `tests/test_router_mock.py` | LLM Router Mock 模式测试 |
 | `tests/test_import_parser.py` | 经历批量导入解析测试 |
-|| `tests/ui/webview/test_bridge.py` | WebView Bridge API 测试（17个） |
-||| `tests/test_skill_graph.py` | 技能图谱管理测试 |
+| `tests/ui/webview/test_bridge.py` | WebView Bridge API 测试 |
+| `tests/test_skill_graph.py` | 技能图谱管理测试 |
 
-||**测试总数：149 个用例，全部通过**
-
-|**总代码量：~4,300 行 Python + ~2,000 行 HTML/JS（不含测试）**
+最近记录的完整回归基线为 **149 项测试通过**；该数字属于历史验证结果，代码变更后应重新执行测试。
 
 | Commit | 说明 |
 |--------|------|
@@ -131,13 +111,13 @@ CareerCraft Agent 是一个**角色档案驱动的个人职业智能体**，运�
 | `a949267` | feat: Sprint 4-6 完成 — 岗位匹配、学习路径、GUI完善、53测试通过 |
 | `ba175a7` | feat: 优化三大限制 + 打包 — 行点击修复、Mock LLM、PDF导出、PyInstaller脚本、63测试通过 |
 | `10e6c7a` | docs: 产品功能路线图 v1.0 + INDEX更新 — 锁定差异化/模板/云同步决策 |
-|| `3dd4441` | feat(Sprint7): 经历批量导入 + 爬虫框架 + 模板选择 — 74测试通过 |
-|| `387183c` | feat(Sprint8): 岗位匹配增强+JD修饰+WebView动态化 — 109测试通过 |
-||| `e736919` | feat(Sprint9-10 P0+P1): 冲突检测+WebView全页面动态化+加载状态/错误提示 — 109测试通过 |
-||| `fc9a18c` | feat(Sprint9-10 P2): 首次启动引导+PyInstaller打包+技能Gap雷达图 — 109测试通过 |
-||| `2006091` | feat(Sprint9-10 P1-3): 对话式简历调优 — 109测试通过 |
-||| `3e604ee` | feat(crawler): Boss直聘爬虫稳定化(P2-2) — UA轮换+Cookie复用+Stealth — 109测试通过 |
-||| `d51a439` | P3: 技能图谱预置50节点 — 126测试通过 |
+| `3dd4441` | feat(Sprint7): 经历批量导入 + 爬虫框架 + 模板选择 — 74测试通过 |
+| `387183c` | feat(Sprint8): 岗位匹配增强+JD修饰+WebView动态化 — 109测试通过 |
+| `e736919` | feat(Sprint9-10 P0+P1): 冲突检测+WebView全页面动态化+加载状态/错误提示 — 109测试通过 |
+| `fc9a18c` | feat(Sprint9-10 P2): 首次启动引导+PyInstaller打包+技能Gap雷达图 — 109测试通过 |
+| `2006091` | feat(Sprint9-10 P1-3): 对话式简历调优 — 109测试通过 |
+| `3e604ee` | feat(crawler): Boss直聘爬虫稳定化(P2-2) — UA轮换+Cookie复用+Stealth — 109测试通过 |
+| `d51a439` | P3: 技能图谱预置50节点 — 126测试通过 |
 
 ## 📋 Notion 映射
 
@@ -294,6 +274,18 @@ pytest tests/ -v --tb=short
   1. 角色创建/保存/删除后自动同步刷新简历页和岗位匹配页的角色选择器（新增 `refreshAllPersonaSelectors()`）
   2. 修复匹配并解析报错 `Parent instance <JobMatch> is not bound to a Session`：`_match_to_dict` relationship 访问加 try/except 降级，`list_matches` 补 `selectinload`
   3. 经历库明细行只展示项目名称，隐藏 role/company/date 副标题
+  - 测试：**149 passed** 全部通过
+
+- **2026-07-20** — **Sprint 13 patch — UX 打磨批次**。
+  - 经历库简化：列表项只保留项目名称，移除技能标签遮挡（点击后右侧详情可见）
+  - 技能 Gap 雷达图删除，替换为用户上传的岗位描述展示
+  - 岗位删除修复：UUID 在 onclick 中未加引号导致 JS 语法错误，改用 `JSON.stringify`
+  - 岗位列表移除分数圆圈及未使用 CSS 样式
+  - 技能匹配 AI 化：`job_matcher.py` 新增 LLM 分析 JD 提取技能需求（JSON 模式），失败时降级到 `parsed_skills` + 文本关键词命中
+  - lazy load 全面修复：`jd_reframe_engine.py` 保存后重新查询并 `selectinload(experience)`，`api_handler.py` `_reframe_to_dict` 增加 try/except 防护
+  - 学习路径简化：只保留"全部来源"+刷新列表，移除技能图谱/JD补充/手动创建三个按钮；按 `created_at` 倒序排列；资源项全量展示（移除 `.slice(0,3)` 限制）
+  - 代码审查：发现 `IndexError` 防护缺失，补充修复
+  - 提交：`81ec8ef` → `cde9b49` → `7342748` → `ad4587e`
   - 测试：**149 passed** 全部通过
 
 - **2026-07-20** — **SecureStorage 链路修复 — Key 存储全链路打通**:

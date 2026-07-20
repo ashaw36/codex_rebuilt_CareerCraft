@@ -1,5 +1,7 @@
 # CareerCraft Agent — 架构设计文档 v1.0
 
+> **文档状态：历史架构基线。** 后续实现已收敛为 PySide6 WebView，旧原生页面和 `src.main` 入口已删除；当前结构与入口以根目录 `README.md` 和代码为准。
+
 > Phase 3 产出 | 子代球：架构师代球
 
 ## 1. 模块划分与边界
