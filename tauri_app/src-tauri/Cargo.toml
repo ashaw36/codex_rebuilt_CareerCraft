@@ -17,7 +17,7 @@ base64 = "0.22"
 dirs = "6"
 flate2 = "1.1"
 fs2 = "0.4"
-quick-xml = "0.39"
+quick-xml = "0.41"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
