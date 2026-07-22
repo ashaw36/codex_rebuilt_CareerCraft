@@ -125,8 +125,8 @@ pub enum ResumeEdit {
     },
     ReplaceEntry {
         index: usize,
-        before: ResumeEntry,
-        after: ResumeEntry,
+        before: Box<ResumeEntry>,
+        after: Box<ResumeEntry>,
     },
 }
 
@@ -140,7 +140,7 @@ impl ResumeEdit {
                     .experience
                     .get_mut(*index)
                     .ok_or(ResumeError::InvalidEdit)?;
-                *target = after.clone();
+                *target = after.as_ref().clone();
             }
         }
         Ok(())
@@ -155,7 +155,7 @@ impl ResumeEdit {
                     .experience
                     .get_mut(*index)
                     .ok_or(ResumeError::InvalidEdit)?;
-                *target = before.clone();
+                *target = before.as_ref().clone();
             }
         }
         Ok(())

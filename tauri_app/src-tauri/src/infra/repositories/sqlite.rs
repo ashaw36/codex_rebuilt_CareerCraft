@@ -65,12 +65,45 @@ fn experience(row: &Row<'_>) -> rusqlite::Result<Experience> {
         skills_demonstrated: strings(row.get(9)?),
         status: status(&row.get::<_, String>(10)?)?,
         version: row.get(11)?,
+        industry_tags: strings(row.get(12)?),
+        education_level: row
+            .get::<_, Option<String>>(13)?
+            .and_then(|v| EducationLevel::parse(&v)),
     })
 }
-const EXP_COLS: &str = "id,user_id,type,title,organization,start_date,end_date,raw_description,structured_achievements,skills_demonstrated,status,version";
+const EXP_COLS: &str = "id,user_id,type,title,organization,start_date,end_date,raw_description,structured_achievements,skills_demonstrated,status,version,industry_tags,education_level";
 
 pub struct SqliteExperienceRepository<'a> {
     connection: &'a Connection,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperienceRevision {
+    pub experience_id: String,
+    pub revision: u32,
+    pub source: String,
+    pub snapshot: serde_json::Value,
+    pub deleted: bool,
+    pub created_at: String,
+}
+
+pub(crate) fn append_experience_revision(
+    connection: &Connection,
+    id: &str,
+    source: &str,
+) -> Result<(), ApplicationError> {
+    connection.execute(
+        "INSERT INTO experience_revisions(experience_id,revision,source,snapshot_json,deleted)
+         SELECT id,version,?2,json_object(
+          'id',id,'userId',user_id,'type',type,'title',title,'organization',organization,
+          'startDate',start_date,'endDate',end_date,'rawDescription',raw_description,
+          'structuredAchievements',json(structured_achievements),'skillsDemonstrated',json(skills_demonstrated),
+          'status',status,'version',version,'industryTags',json(industry_tags),'educationLevel',education_level
+         ),0 FROM experiences WHERE id=?1",
+        params![id, source],
+    ).map_err(db)?;
+    Ok(())
 }
 impl<'a> SqliteExperienceRepository<'a> {
     pub fn new(connection: &'a Connection) -> Self {
@@ -88,6 +121,56 @@ impl<'a> SqliteExperienceRepository<'a> {
         }
         self.get(id)?
             .ok_or_else(|| ApplicationError::NotFound("experience".into()))
+    }
+
+    pub fn recent_revisions(&self, id: &str) -> Result<Vec<ExperienceRevision>, ApplicationError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT experience_id,revision,source,snapshot_json,deleted,created_at
+             FROM experience_revisions WHERE experience_id=?1 ORDER BY revision DESC LIMIT 3",
+            )
+            .map_err(db)?;
+        let values = statement
+            .query_map([id], |row| {
+                let snapshot: String = row.get(3)?;
+                Ok(ExperienceRevision {
+                    experience_id: row.get(0)?,
+                    revision: row.get(1)?,
+                    source: row.get(2)?,
+                    snapshot: serde_json::from_str(&snapshot).unwrap_or(serde_json::Value::Null),
+                    deleted: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)?;
+        Ok(values)
+    }
+
+    pub fn restore_revision(
+        &self,
+        id: &str,
+        revision: u32,
+        expected_version: u32,
+    ) -> Result<Experience, ApplicationError> {
+        let transaction = self.connection.unchecked_transaction().map_err(db)?;
+        let snapshot: String = transaction.query_row(
+            "SELECT snapshot_json FROM experience_revisions WHERE experience_id=?1 AND revision=?2 AND deleted=0",
+            params![id, revision], |row| row.get(0),
+        ).map_err(|error| if matches!(error, rusqlite::Error::QueryReturnedNoRows) {
+            ApplicationError::NotFound("experience revision".into())
+        } else { db(error) })?;
+        let count = transaction.execute(
+            "UPDATE experiences SET type=json_extract(?1,'$.type'),title=json_extract(?1,'$.title'),organization=json_extract(?1,'$.organization'),start_date=json_extract(?1,'$.startDate'),end_date=json_extract(?1,'$.endDate'),raw_description=json_extract(?1,'$.rawDescription'),structured_achievements=json_extract(?1,'$.structuredAchievements'),skills_demonstrated=json_extract(?1,'$.skillsDemonstrated'),status=json_extract(?1,'$.status'),industry_tags=json_extract(?1,'$.industryTags'),education_level=json_extract(?1,'$.educationLevel'),version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND version=?3",
+            params![snapshot, id, expected_version],
+        ).map_err(db)?;
+        if count == 1 {
+            append_experience_revision(&transaction, id, "restore")?;
+        }
+        transaction.commit().map_err(db)?;
+        self.changed(count, id)
     }
 }
 impl ExperienceRepository for SqliteExperienceRepository<'_> {
@@ -120,7 +203,10 @@ impl ExperienceRepository for SqliteExperienceRepository<'_> {
             .map_err(db)
     }
     fn create(&self, e: &Experience) -> Result<(), ApplicationError> {
-        self.connection.execute("INSERT INTO experiences(id,user_id,type,title,organization,start_date,end_date,raw_description,structured_achievements,skills_demonstrated,metrics,status,version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'[]',?11,?12)",params![e.id,e.user_id,kind_str(&e.kind),e.title,e.organization,e.start_date,e.end_date,e.raw_description,json(&e.structured_achievements)?,json(&e.skills_demonstrated)?,status_str(&e.status),e.version]).map_err(|x| if matches!(x,rusqlite::Error::SqliteFailure(_,Some(ref m)) if m.contains("UNIQUE")){ApplicationError::Conflict("experience exists".into())}else{db(x)})?;
+        let transaction = self.connection.unchecked_transaction().map_err(db)?;
+        transaction.execute("INSERT INTO experiences(id,user_id,type,title,organization,start_date,end_date,raw_description,structured_achievements,skills_demonstrated,metrics,status,version,industry_tags,education_level) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'[]',?11,?12,?13,?14)",params![e.id,e.user_id,kind_str(&e.kind),e.title,e.organization,e.start_date,e.end_date,e.raw_description,json(&e.structured_achievements)?,json(&e.skills_demonstrated)?,status_str(&e.status),e.version,json(&e.industry_tags)?,e.education_level.as_ref().map(EducationLevel::as_str)]).map_err(|x| if matches!(x,rusqlite::Error::SqliteFailure(_,Some(ref m)) if m.contains("UNIQUE")){ApplicationError::Conflict("experience exists".into())}else{db(x)})?;
+        append_experience_revision(&transaction, &e.id, "create")?;
+        transaction.commit().map_err(db)?;
         Ok(())
     }
     fn update(
@@ -132,7 +218,12 @@ impl ExperienceRepository for SqliteExperienceRepository<'_> {
         let old = self
             .get(id)?
             .ok_or_else(|| ApplicationError::NotFound("experience".into()))?;
-        let count=self.connection.execute("UPDATE experiences SET title=?1,organization=?2,start_date=?3,end_date=?4,status=?5,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?6 AND version=?7",params![p.title.as_ref().unwrap_or(&old.title),p.organization.clone().unwrap_or(old.organization),p.start_date.clone().unwrap_or(old.start_date),p.end_date.clone().unwrap_or(old.end_date),status_str(p.status.as_ref().unwrap_or(&old.status)),id,v]).map_err(db)?;
+        let transaction = self.connection.unchecked_transaction().map_err(db)?;
+        let count=transaction.execute("UPDATE experiences SET title=?1,organization=?2,start_date=?3,end_date=?4,status=?5,industry_tags=?6,education_level=?7,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?8 AND version=?9",params![p.title.as_ref().unwrap_or(&old.title),p.organization.clone().unwrap_or(old.organization),p.start_date.clone().unwrap_or(old.start_date),p.end_date.clone().unwrap_or(old.end_date),status_str(p.status.as_ref().unwrap_or(&old.status)),json(&p.industry_tags.clone().unwrap_or(old.industry_tags))?,p.education_level.clone().unwrap_or(old.education_level).as_ref().map(EducationLevel::as_str),id,v]).map_err(db)?;
+        if count == 1 {
+            append_experience_revision(&transaction, id, "update")?;
+        }
+        transaction.commit().map_err(db)?;
         self.changed(count, id)
     }
     fn update_enrichment(
@@ -141,17 +232,34 @@ impl ExperienceRepository for SqliteExperienceRepository<'_> {
         v: u32,
         e: &ExperienceEnrichment,
     ) -> Result<Experience, ApplicationError> {
-        let count=self.connection.execute("UPDATE experiences SET structured_achievements=?1,skills_demonstrated=?2,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND version=?4",params![json(&e.structured_achievements)?,json(&e.skills_demonstrated)?,id,v]).map_err(db)?;
+        let transaction = self.connection.unchecked_transaction().map_err(db)?;
+        let count=transaction.execute("UPDATE experiences SET structured_achievements=?1,skills_demonstrated=?2,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND version=?4",params![json(&e.structured_achievements)?,json(&e.skills_demonstrated)?,id,v]).map_err(db)?;
+        if count == 1 {
+            append_experience_revision(&transaction, id, "ai_enrichment")?;
+        }
+        transaction.commit().map_err(db)?;
         self.changed(count, id)
     }
     fn delete(&self, id: &str, v: u32) -> Result<(), ApplicationError> {
-        let count = self
-            .connection
+        let transaction = self.connection.unchecked_transaction().map_err(db)?;
+        let tombstone = transaction.execute(
+            "INSERT INTO experience_revisions(experience_id,revision,source,snapshot_json,deleted)
+             SELECT e.id,e.version+1,'delete',json_object(
+              'id',e.id,'userId',e.user_id,'type',e.type,'title',e.title,'organization',e.organization,
+              'startDate',e.start_date,'endDate',e.end_date,'rawDescription',e.raw_description,
+              'structuredAchievements',json(e.structured_achievements),'skillsDemonstrated',json(e.skills_demonstrated),
+              'status',e.status,'version',e.version+1,'industryTags',json(e.industry_tags),'educationLevel',e.education_level
+             ),1 FROM experiences e WHERE e.id=?1 AND e.version=?2",
+            params![id, v],
+        ).map_err(db)?;
+        let count = transaction
             .execute(
                 "DELETE FROM experiences WHERE id=?1 AND version=?2",
                 params![id, v],
             )
             .map_err(db)?;
+        debug_assert_eq!(tombstone, count);
+        transaction.commit().map_err(db)?;
         if count == 0 {
             return if self.get(id)?.is_some() {
                 Err(ApplicationError::Conflict(
@@ -322,6 +430,14 @@ mod tests {
             "../../../../contracts/db/legacy_schema_v1.sql"
         ))
         .unwrap();
+        c.execute_batch(include_str!(
+            "../db/migrations/0005_structured_evidence.sql"
+        ))
+        .unwrap();
+        c.execute_batch(include_str!(
+            "../db/migrations/0009_experience_revision_history.sql"
+        ))
+        .unwrap();
         c
     }
     fn experience() -> Experience {
@@ -336,6 +452,8 @@ mod tests {
             raw_description: "用户原始事实".into(),
             structured_achievements: vec![],
             skills_demonstrated: vec!["Rust".into()],
+            industry_tags: vec![],
+            education_level: None,
             status: ExperienceStatus::Confirmed,
             version: 1,
         }
@@ -465,6 +583,79 @@ mod tests {
         ));
     }
     #[test]
+    fn revision_history_is_append_only_restorable_cas_safe_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(include_str!(
+                "../../../../contracts/db/legacy_schema_v1.sql"
+            ))
+            .unwrap();
+            c.execute_batch(include_str!(
+                "../db/migrations/0005_structured_evidence.sql"
+            ))
+            .unwrap();
+            c.execute_batch(include_str!(
+                "../db/migrations/0009_experience_revision_history.sql"
+            ))
+            .unwrap();
+            let repository = SqliteExperienceRepository::new(&c);
+            repository.create(&experience()).unwrap();
+            let updated = repository
+                .update(
+                    "e1",
+                    1,
+                    &ExperiencePatch {
+                        title: Some("Lead".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            repository
+                .update_enrichment(
+                    "e1",
+                    updated.version,
+                    &ExperienceEnrichment {
+                        structured_achievements: vec!["Shipped".into()],
+                        skills_demonstrated: vec!["Rust".into()],
+                    },
+                )
+                .unwrap();
+            assert!(matches!(
+                repository.restore_revision("e1", 1, 2),
+                Err(ApplicationError::Conflict(_))
+            ));
+            let restored = repository.restore_revision("e1", 1, 3).unwrap();
+            assert_eq!(
+                (restored.title.as_str(), restored.version),
+                (experience().title.as_str(), 4)
+            );
+            let recent = repository.recent_revisions("e1").unwrap();
+            assert_eq!(recent.len(), 3);
+            assert_eq!(recent[0].source, "restore");
+        }
+        let reopened = Connection::open(&path).unwrap();
+        let repository = SqliteExperienceRepository::new(&reopened);
+        assert_eq!(repository.recent_revisions("e1").unwrap()[0].revision, 4);
+        repository.delete("e1", 4).unwrap();
+        let deleted = repository.recent_revisions("e1").unwrap();
+        assert_eq!(
+            (deleted[0].source.as_str(), deleted[0].deleted),
+            ("delete", true)
+        );
+        assert!(repository.get("e1").unwrap().is_none());
+    }
+    #[test]
+    fn delete_safely_creates_tombstone_when_legacy_row_has_no_revision() {
+        let c = connection();
+        c.execute("INSERT INTO experiences(id,user_id,type,title,raw_description,status,version) VALUES('orphan','u','work','T','R','draft',3)", []).unwrap();
+        let repository = SqliteExperienceRepository::new(&c);
+        repository.delete("orphan", 3).unwrap();
+        let revision = repository.recent_revisions("orphan").unwrap();
+        assert_eq!((revision[0].revision, revision[0].deleted), (4, true));
+    }
+    #[test]
     fn malformed_json_defaults_and_invalid_enums_are_unavailable() {
         let c = connection();
         let r = SqliteExperienceRepository::new(&c);
@@ -536,7 +727,7 @@ mod tests {
             highlighted_skills: vec!["Rust".into()],
             user_overridden: false,
         };
-        pr.save_weights(&[auto.clone()]).unwrap();
+        pr.save_weights(std::slice::from_ref(&auto)).unwrap();
         let first = pr.get_weights("p1").unwrap()[0].clone();
         assert!(first.id.starts_with("w-"));
         pr.override_weight("p1", "e1", 0.9).unwrap();
@@ -550,5 +741,29 @@ mod tests {
             pr.reset_weight("p1", "missing"),
             Err(ApplicationError::NotFound(_))
         ));
+    }
+    #[test]
+    fn structured_evidence_round_trips_and_bad_json_defaults() {
+        let c = connection();
+        let r = SqliteExperienceRepository::new(&c);
+        let mut value = experience();
+        value.industry_tags = vec!["fintech".into()];
+        value.education_level = Some(EducationLevel::Master);
+        r.create(&value).unwrap();
+        let stored = r.get("e1").unwrap().unwrap();
+        assert_eq!(stored.industry_tags, vec!["fintech"]);
+        assert_eq!(stored.education_level, Some(EducationLevel::Master));
+        c.execute(
+            "UPDATE experiences SET industry_tags='bad' WHERE id='e1'",
+            [],
+        )
+        .unwrap();
+        assert!(r.get("e1").unwrap().unwrap().industry_tags.is_empty());
+        assert!(c
+            .execute(
+                "UPDATE experiences SET education_level='invalid' WHERE id='e1'",
+                []
+            )
+            .is_err())
     }
 }

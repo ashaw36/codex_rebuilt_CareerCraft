@@ -1,6 +1,7 @@
 //! Complete built-in catalog parser (CC-FR-014). The versioned JSON is bundled.
 use crate::domain::skills::{LearningResource, Skill, SkillError, SkillOrigin};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 const CATALOG: &str = include_str!("../../../assets/skill_graph_v1.json");
 #[derive(Deserialize)]
@@ -23,35 +24,66 @@ struct Resource {
     url: String,
     estimated_hours: u16,
 }
+fn normalized_resources(rows: Vec<Resource>) -> Result<Vec<LearningResource>, SkillError> {
+    let mut unique = BTreeMap::new();
+    for row in rows {
+        let mut url = reqwest::Url::parse(row.url.trim())
+            .map_err(|_| SkillError::Invalid("resource URL is invalid".into()))?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(SkillError::Invalid("resource URL must use HTTP(S)".into()));
+        }
+        url.set_fragment(None);
+        let normalized = url.to_string().trim_end_matches('/').to_owned();
+        unique
+            .entry(normalized.clone())
+            .or_insert(LearningResource {
+                kind: row.kind.trim().to_lowercase(),
+                title: row.title.trim().to_owned(),
+                source: row.source.trim().to_owned(),
+                url: normalized,
+                estimated_hours: row.estimated_hours,
+            });
+    }
+    Ok(unique.into_values().collect())
+}
 
 pub fn builtin_skills() -> Result<Vec<Skill>, SkillError> {
     let rows: Vec<Row> = serde_json::from_str(CATALOG)
         .map_err(|e| SkillError::Invalid(format!("invalid skill catalog: {e}")))?;
     let values = rows
         .into_iter()
-        .map(|v| Skill {
-            id: v.id,
-            name: v.name,
-            category: v.category,
-            description: v.description,
-            aliases: v.aliases,
-            prerequisites: v.prerequisites,
-            level: v.level,
-            resources: v
-                .resources
+        .map(|v| {
+            let mut aliases = v
+                .aliases
                 .into_iter()
-                .map(|r| LearningResource {
-                    kind: r.kind,
-                    title: r.title,
-                    source: r.source,
-                    url: r.url,
-                    estimated_hours: r.estimated_hours,
-                })
-                .collect(),
-            origin: SkillOrigin::BuiltIn,
+                .map(|a| a.trim().to_lowercase())
+                .filter(|a| !a.is_empty())
+                .collect::<Vec<_>>();
+            aliases.sort();
+            aliases.dedup();
+            Ok(Skill {
+                id: v.id,
+                name: v.name,
+                category: v.category,
+                description: v.description,
+                aliases,
+                prerequisites: v
+                    .prerequisites
+                    .into_iter()
+                    .map(|p| p.trim().to_lowercase())
+                    .collect(),
+                level: v.level,
+                resources: normalized_resources(v.resources)?,
+                origin: SkillOrigin::BuiltIn,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, SkillError>>()?;
     crate::domain::skills::validate_graph(&values, 51)?;
+    if values.iter().any(|skill| skill.resources.len() < 3) {
+        return Err(SkillError::Invalid(
+            "trusted catalog must provide at least three resources per skill".into(),
+        ));
+    }
     Ok(values)
 }
 
@@ -70,5 +102,28 @@ mod tests {
             .iter()
             .flat_map(|v| &v.resources)
             .all(|r| r.url.starts_with("http")));
+    }
+    #[test]
+    fn resource_urls_are_normalized_and_deduplicated() {
+        let rows = vec![
+            Resource {
+                kind: "DOC".into(),
+                title: " A ".into(),
+                source: " S ".into(),
+                url: "https://example.com/docs/#part".into(),
+                estimated_hours: 1,
+            },
+            Resource {
+                kind: "doc".into(),
+                title: "B".into(),
+                source: "S".into(),
+                url: "https://example.com/docs".into(),
+                estimated_hours: 2,
+            },
+        ];
+        let values = normalized_resources(rows).unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].url, "https://example.com/docs");
+        assert_eq!(values[0].kind, "doc")
     }
 }

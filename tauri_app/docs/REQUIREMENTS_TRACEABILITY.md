@@ -1,59 +1,65 @@
-# CareerCraft Tauri 重构需求追踪矩阵
+# CareerCraft 需求—实现—测试—证据追踪矩阵
 
-状态定义：`baseline` 已有能力必须等价迁移，`complete` 已有但需补强，`new` BMAD 已规划但旧版未完成，本次必须实现。
+更新：2026-07-22。状态只表示当前证据强度：`已证实`、`部分`、`已取代`。Rust/Vitest 为 Windows 本地自动化；`W6` 表示真实 Tauri/WebView2 E2E，当前未通过。
 
-| ID | 需求 | 状态 | 目标模块 | 验收测试 |
+## 功能需求
+
+| ID | 实现位置 | 实际测试名/文件 | 最近证据 | 状态 |
 |---|---|---|---|---|
-| CC-FR-001 | 中英文自然语言经历结构化、确认/编辑/拒绝、原文不覆盖 | baseline | experience, llm | EXP-001, UI-E2E-001 |
-| CC-FR-002 | 经历 CRUD、倒序、时间冲突警告 | baseline | experience, db | EXP-002, DB-COMP-002 |
-| CC-FR-003 | Markdown/TXT/JSON/PDF/DOCX 导入 | baseline | documents, experience | DOC-IN-001..010, IMP-001..008 |
-| CC-FR-004 | 多角色 CRUD/切换，删除角色不删经历 | baseline | persona | PER-001..005 |
-| CC-FR-005 | Fit Score、解释、人工覆盖/重置、影响排序 | baseline | persona, matching | FIT-001..006 |
-| CC-FR-006 | 5 套角色化简历、预览、Markdown/PDF 导出 | baseline | resume, documents | RES-001..008, PDF-OUT-001..008 |
-| CC-FR-007 | 对话式调优、确认、撤销/恢复 | new | resume, llm | RES-009..014 |
-| CC-FR-008 | 多 Provider、fallback、重试、流式、角色首选模型 | complete | llm, settings | LLM-001..012 |
-| CC-FR-009 | 中英文 JD 粘贴解析、保留原文、角色选择 | baseline | jobs, llm | JOB-001..004 |
-| CC-FR-010 | 0–100 匹配与分项，50/25/15/10 算法契约 | baseline | matching | MATCH-001..008 |
-| CC-FR-011 | 岗位保存与投递状态跟踪 | baseline | jobs | JOB-005..009 |
-| CC-FR-012 | JD 定向重述、事实隔离、编辑/重置/重生成 | baseline | reframe, llm | REF-001..008 |
-| CC-FR-013 | 岗位描述、已匹配/缺失技能、技能详情，不复刻雷达图 | baseline | matching, skills | GAP-001..004 |
-| CC-FR-014 | 51 节点、层级/前置/关联/别名、搜索、资源、自定义技能 CRUD | new | skills | SKILL-001..010 |
-| CC-FR-015 | skill/JD Gap 学习路径、每技能至少 3 项、真实 URL 与来源 | baseline | learning, llm | LEARN-001..008 |
-| CC-FR-016 | 学习状态跟踪，完成项一键转经历 | new | learning, experience | LEARN-009..014 |
-| CC-FR-017 | 增删假设技能并实时重算匹配提升 | new | matching | WHATIF-001..006 |
-| CC-FR-018 | 同角色至少 5 个简历版本、差异对比 | new | resume | RES-015..020 |
-| CC-FR-019 | 空数据首次启动引导 | baseline | frontend | UI-E2E-001 |
-| CC-FR-020 | 用户主动 URL 采集、登录辅助、失败手动粘贴 | complete | crawler | CRAWL-001..010 |
-| CC-FR-021 | Provider 回显但 Key 不回显、增删保存、即时生效、测试连接 | baseline | settings, secrets | SEC-001..008, UI-E2E-010 |
-| CC-FR-022 | 外部资源受控复制/打开与 Toast | baseline | system, frontend | UI-E2E-009, SEC-006 |
-| CC-FR-023 | 原位识别旧 SQLite、备份、版本迁移、失败恢复 | new | db, recovery | DB-GOLD-001, DB-MIG-004..005 |
-| CC-FR-024 | Win10/11 一次安装、图标启动、升级/卸载/回滚 | new | release | PKG-001..012 |
+| CC-FR-001 | `application/experience_structuring.rs`、`repositories/sqlite.rs` | `fenced_chinese_golden_preserves_raw_and_drops_untrusted_fields`；`revision_history_is_append_only_restorable_cas_safe_and_survives_restart`；`w1-experience-structure.test.ts`；`w9-experience-history.test.ts` | Rust 169；frontend 113 | 已证实；W9 复审 Go |
+| CC-FR-002 | `application/experiences.rs`、SQLite repository | `crud_validation_conflict_and_not_found`；`lifecycle_and_overlap_warnings_are_explicit`；`experience_command_closes_lifecycle_and_returns_overlap_warning` | Rust 169 | 已证实 |
+| CC-FR-003 | `infra/documents/import.rs` | `accepts_txt_markdown_and_json`；`extracts_deflated_docx_and_rejects_bad_stream`；`extracts_pdf_literals_and_rejects_bad_header` | Rust 169；无人工视觉报告 | 已证实/系统签核部分 |
+| CC-FR-004 | `application/personas.rs`、`repositories/sqlite.rs` | `create_update_validation_conflict_not_found`；`deleting_persona_does_not_delete_experience`；`p0-workflows.test.ts` | Rust 169；frontend 113 | 已证实 |
+| CC-FR-005 | `domain/fit_score.rs`、`application/jobs.rs`、`application/resumes.rs` | `candidate_uses_skill_industry_education_and_merged_year_evidence`；`override_and_reset_are_persisted`；`fit_selection_honors_override_score_limit_and_stable_ties` | Rust 169 | 已证实 |
+| CC-FR-006 | `domain/resume.rs`、`resume_commands.rs`、documents | `exposes_exactly_five_stable_templates`；`w3-resume-preview.test.ts`；`resume-extra.test.ts` | Rust 169；frontend 113；W6 未过 | 已证实/系统签核部分 |
+| CC-FR-007 | `application/resumes.rs`、`resume_commands.rs` | `confirmed_tune_creates_child_and_preserves_base`；proposal/hash/undo tests；`w4-ai-gates.test.ts` | Rust 169；frontend 113 | 已证实 |
+| CC-FR-008 | `llm_orchestration.rs`、`infra/llm`、`llm_cache.rs` | `retries_then_falls_back`；`persona_preference_is_first_without_duplicate`；`real_transport_timeout_invalid_sse_and_truncated_stream_are_explicit`；cache tests | Rust 169 | 已证实；真实公网非门禁证据 |
+| CC-FR-009 | `application/jobs.rs`、commands | `local_parser_is_available_without_network`；`parser_exposes_conservative_job_terms`；`w5-contract-ui.test.ts` | Rust 169；frontend 113 | 已证实 |
+| CC-FR-010 | `application/jobs.rs`、`domain/jobs.rs` | candidate evidence/breakdown tests；`get_job_matches_has_named_shape_evidence_and_stable_updated_order` | Rust 169 | 已证实 |
+| CC-FR-011 | commands、migration 7 | `migration7_backfills_once_survives_restart_and_cascades_with_match`；`w5-migration8.test.ts` | Rust 169；frontend 113 | 已证实 |
+| CC-FR-012 | reframe actions/commands | reframe edit/reset/regenerate Rust tests；`action-security.test.ts`、journey tests | Rust 169；frontend 113 | 已证实 |
+| CC-FR-013 | `domain/skills.rs`、skills UI | `gaps_are_rows_sorted_by_gap_not_radar_dimensions` | Rust 169；产品决策 | 已取代：不做雷达图 |
+| CC-FR-014 | `domain/skills.rs`、`infra/skills`、`application/skills.rs` | `frozen_catalog_has_exactly_51_valid_nodes`；`custom_skill_crud_and_duplicate_rules`；`w4-skills-learning-jobs.test.ts` | Rust 169；frontend 113 | 已证实 |
+| CC-FR-015 | `infra/skills`、learning commands | `resource_urls_are_normalized_and_deduplicated`；learning persistence tests；`w4-skills-learning-jobs.test.ts` | Rust 169；frontend 113 | 已证实 |
+| CC-FR-016 | `domain/skills_learning.rs`、migration 8 | `completion_updates_progress_and_path`；`conversion_is_explicit_and_once_only`；`migration8_preserves_conversion_as_snapshot` | Rust 169 | 已证实 |
+| CC-FR-017 | `domain/skills.rs`、skills-learning actions | `what_if_does_not_mutate_and_reports_delta`；前端 stale-response/race tests | Rust 169；frontend 113 | 已证实 |
+| CC-FR-018 | `application/resumes.rs`、resume version repository | `rejects_sixth_version_for_same_persona`；`compare_restore_and_missing_paths`；`survives_restart`；`keeps_five` | Rust 169 | 已证实 |
+| CC-FR-019 | onboarding frontend | `onboarding.test.ts`、`p0-workflows.test.ts` | frontend 113；W6 未过 | 部分 |
+| CC-FR-020 | `infra/http/mod.rs`、job-url action | `rejects_all_private_host_forms_and_bad_schemes`；`invalid_collection_returns_explicit_unsupported_fallback`；URL frontend tests | Rust 169；W6/真实站点未过 | 部分 |
+| CC-FR-021 | `infra/secrets`、settings commands/actions | `credential_target_migration_is_isolated_and_never_plaintext_config`；settings frontend tests | adapter 自动化；真实 Credential Manager 未验 | 部分 |
+| CC-FR-022 | commands、external-link frontend | `external_url_token_is_bound_and_single_use`；`w4-skills-learning-jobs.test.ts` | Rust/frontend 绿；W6 未过 | 部分 |
+| CC-FR-023 | `infra/db`、migrations、`portable_backup.rs` | `golden_legacy_rows_migrate_1_through_8_without_loss_and_restore`；migration 9/10；pending restore/failure recovery；portable tests | Rust 169；W7 7/7；W9 复审 Go | 已证实 |
+| CC-FR-024 | Tauri config、updater/recovery、workflows | updater state/recovery tests；production isolation；NSIS 本机 smoke | security 12/12、build/isolation 绿；签名/VM 缺失 | 部分 |
 
-## 非功能门禁
+## 非功能需求
 
-| ID | 要求 | 门禁 |
-|---|---|---|
-| CC-NFR-001 | UI 本地操作 ≤500ms、角色切换 ≤3s、JD ≤10s、简历 ≤30s、1000 经历查询 ≤500ms | 性能基准必须通过 |
-| CC-NFR-002 | 长任务不冻结，支持开始/进度/完成/失败/取消 | TASK-001..006 |
-| CC-NFR-003 | WAL、事务回滚、崩溃不损坏、迁移可恢复 | DB-MIG 全通过 |
-| CC-NFR-004 | 本地优先，断网 CRUD/预览可用 | OFFLINE-001..004 |
-| CC-NFR-005 | AI 不篡改原文、关键输出确认、日志不泄露内容 | AI-SAFE-001..006 |
-| CC-NFR-006 | 无 Python/Qt/内置 Chromium/CDN，签名安装和更新 | PKG 全通过 |
-| CC-NFR-007 | 中文 UTF-8、键盘、加载/空/错误状态、错误不暴露堆栈 | UI-E2E/A11Y 全通过 |
+| ID | 实际测试/门禁 | 最近证据 | 状态 |
+|---|---|---|---|
+| CC-NFR-001 性能 | `w7_gate.rs`；`w7-desktop-gate.ps1` | 后端 7/7；桌面脚本因无 selector-ready 证据拒绝通过 | 部分 |
+| CC-NFR-002 长任务 | `task_lifecycle_is_queryable_and_cancelled`；`stream_events_are_queryable_and_indeterminate_progress_is_honest`；late-token test | Rust 169；frontend task tests | 已证实 |
+| CC-NFR-003 WAL/恢复 | W7 `wal_forced_crash_atomic_recovery`；migration rollback/restore tests | W7 7/7；Rust 169 | 已证实 |
+| CC-NFR-004 本地优先 | `local_parser_is_available_without_network`；W7 offline CRUD/preview | 后端通过；安装版断网重启未验 | 部分 |
+| CC-NFR-005 AI 安全 | raw preservation、side-effect-free preview、proposal confirmation、redaction tests | Rust/frontend 绿 | 已证实 |
+| CC-NFR-006 轻量签名安装 | `verify_production_isolation.ps1`、release workflow gates | 无 Python/Qt/Chromium 与隔离通过；签名 updater/VM 缺失 | 部分 |
+| CC-NFR-007 中文/键盘/状态 | UTF-8 contract tests、frontend loading/error/escape tests | jsdom 绿；真实键盘/WebView/中文路径缺失 | 部分 |
 
-## 安全与隐私门禁
+## 安全与隐私需求
 
-- CC-SEC-001：API Key 仅 Windows Credential Manager，不允许明文 fallback。
-- CC-SEC-002：发送给 LLM 的数据范围必须提示并最小化。
-- CC-SEC-003：完成威胁模型；数据库加密作为明确决策，不以模糊文案代替。
-- CC-SEC-004：自动备份、版本迁移、保留策略、恢复测试。
-- CC-SEC-005：采集仅限用户主动 URL，限速、URL 校验、手动降级。
-- CC-SEC-006：Tauri capability 和 command 白名单、CSP、无远程脚本、生产禁 DevTools。
+| ID | 实际测试/证据 | 最近证据 | 状态 |
+|---|---|---|---|
+| CC-SEC-001 | `credential_target_migration_is_isolated_and_never_plaintext_config`；`infra/secrets` | Rust 绿；真实 Credential Manager 未验 | 部分 |
+| CC-SEC-002 | operation-specific prompt、cache/log redaction tests | Rust 绿；`SECURITY_THREAT_MODEL.md` | 已证实 |
+| CC-SEC-003 | 明确“不加密 SQLite”的 ADR | `SECURITY_THREAT_MODEL.md` | 已证实，残余风险接受仍属发布决策 |
+| CC-SEC-004 | migration backup/retention/restore、portable inspect/import | Rust 169；W7 7/7；W9 复审 Go | 已证实（系统级发布矩阵另行阻断） |
+| CC-SEC-005 | HTTP(S)、凭据 URL、私网/metadata、redirect/size/timeout tests | Rust 绿 | 已证实 |
+| CC-SEC-006 | command manifest、capability/CSP、单次 token、production isolation | security 12/12；build/isolation 绿；W6 CSP 证据缺失 | 部分 |
 
-## 已作废的历史实现约束
+## 机器可核验规则
 
-- PySide6、Qt WebEngine、PyInstaller、Playwright Chromium 不再是生产技术约束。
-- Gap 雷达图已被最新产品决定删除。
-- 外链默认复制链接；若改为打开，必须显式 allowlist。
-- “149 tests passed”只作历史参考，新门禁以本目录测试计划为准。
+1. 自动化基线：Rust 169、frontend 23 files/113、security 12/12、build 和 production isolation 全绿。
+2. 每次准出记录必须包含提交 SHA、UTC 时间、Windows/WebView2 版本、命令、退出码和报告路径。
+3. W6 仅以真实进程的 JUnit/日志/截图及 selector-ready 证据为通过；jsdom/mock 不计入 12 条桌面旅程。
+4. W7 桌面性能必须消费同一二进制的 W6 selector-ready 数据。
+5. W8 必须有真实签名、更新/失败回滚与干净 Win10/11 VM 报告。缺任一项，公开发布固定 No-Go。
 
+延期：主题/字体颜色/自定义模板、面试/薪资、社区/市场。重新纳入时必须新增独立需求与测试 ID。

@@ -1,0 +1,83 @@
+name: Windows CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      desktop_probe:
+        description: Run the known-upstream-blocked embedded desktop probe
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        node: [20, 22]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: tauri_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: tauri_app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri_app/src-tauri
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm test
+      - run: npm run build
+      - run: npm run verify:production-isolation
+      - run: node scripts/w8-security-gate.mjs
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
+      - run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --all-features --locked
+      - run: cargo run --manifest-path src-tauri/Cargo.toml --locked --bin w7-gate -- target/w7-gate
+      - name: Upload coverage
+        if: always() && matrix.os == 'windows-2022' && matrix.node == 22
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-windows
+          path: tauri_app/coverage
+          if-no-files-found: warn
+  desktop-upstream-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.desktop_probe
+    continue-on-error: true
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: tauri_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run desktop:build:e2e
+      - name: Run embedded upstream probe (known WebView2 DOM timeout)
+        run: npm run test:desktop:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-probe-diagnostics
+          path: |
+            tauri_app/artifacts/desktop-e2e
+            tauri_app/logs
+          if-no-files-found: warn

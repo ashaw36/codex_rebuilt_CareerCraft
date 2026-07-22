@@ -7,17 +7,46 @@ use crate::{
     domain::entities::*,
     error::{AppError, Envelope, ErrorCode},
     infra::{
-        repositories::{SqliteExperienceRepository, SqlitePersonaRepository},
+        repositories::{
+            append_experience_revision, SqliteExperienceRepository, SqlitePersonaRepository,
+        },
         secrets::WindowsCredentialStore,
     },
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
+    cell::RefCell,
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+type StreamHook = Arc<dyn Fn(crate::domain::llm::StreamEvent)>;
+type CustomSkillFields<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    String,
+    String,
+    u8,
+    String,
+);
+#[cfg(test)]
+type CommandFn = fn(Option<Value>) -> Envelope<Value>;
+#[cfg(test)]
+type CommandCase = (&'static str, CommandFn);
+thread_local! {static STREAM_HOOK:RefCell<Option<StreamHook>> = RefCell::new(None)}
+pub(crate) fn set_stream_hook(hook: Option<Arc<dyn Fn(crate::domain::llm::StreamEvent)>>) {
+    STREAM_HOOK.with(|slot| *slot.borrow_mut() = hook)
+}
+fn emit_stream_event(event: crate::domain::llm::StreamEvent) {
+    STREAM_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow().as_ref() {
+            hook(event)
+        }
+    })
+}
 
 static OPEN_TOKENS: OnceLock<Mutex<HashMap<String, (String, Instant)>>> = OnceLock::new();
 fn issue_open_token(url: &str) -> String {
@@ -55,6 +84,28 @@ pub(crate) mod resume_commands;
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn generate_resume(payload: Option<Value>) -> Envelope<Value> {
     resume_commands::generate_resume(payload)
+}
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn preview_resume(payload: Option<Value>) -> Envelope<Value> {
+    resume_commands::preview_resume(payload)
+}
+pub fn check_update(_payload: Option<Value>) -> Envelope<Value> {
+    Envelope::error(
+        ErrorCode::Unavailable,
+        "updater command requires the desktop updater adapter",
+    )
+}
+pub fn download_update(_payload: Option<Value>) -> Envelope<Value> {
+    Envelope::error(
+        ErrorCode::Unavailable,
+        "updater command requires the desktop updater adapter",
+    )
+}
+pub fn install_update(_payload: Option<Value>) -> Envelope<Value> {
+    Envelope::error(
+        ErrorCode::Unavailable,
+        "updater command requires the desktop updater adapter",
+    )
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn export_resume_pdf(payload: Option<Value>) -> Envelope<Value> {
@@ -125,6 +176,85 @@ fn stable_id(prefix: &str, parts: &[&str]) -> String {
 
 fn connection() -> Result<Connection, AppError> {
     crate::infra::db::open_runtime_connection()
+}
+fn runtime_database_file() -> Result<std::path::PathBuf, AppError> {
+    let connection = connection()?;
+    let path: String = connection.query_row(
+        "SELECT file FROM pragma_database_list WHERE name='main'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(path.into())
+}
+fn portable_path(value: &str, must_exist: bool) -> Result<std::path::PathBuf, AppError> {
+    let path = std::path::PathBuf::from(value);
+    let allowed = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "zip" | "ccbackup"));
+    if !path.is_absolute() || !allowed {
+        return Err(AppError::Validation(
+            "portable backup path must be absolute and end in .ccbackup or .zip".into(),
+        ));
+    }
+    if must_exist {
+        let metadata = std::fs::metadata(&path)?;
+        if !metadata.is_file() || metadata.len() > 300 * 1024 * 1024 {
+            return Err(AppError::Validation(
+                "portable backup must be a regular file no larger than 300 MiB".into(),
+            ));
+        }
+    }
+    Ok(path)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn export_portable_backup(payload: Option<Value>) -> Envelope<Value> {
+    result((|| {
+        let value = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let destination = portable_path(required(&value, "destinationPath")?, false)?;
+        let acknowledged =
+            value.get("acknowledgeUnencrypted").and_then(Value::as_bool) == Some(true);
+        let manifest = crate::infra::portable_backup::export_portable(
+            &runtime_database_file()?,
+            &destination,
+            acknowledged,
+        )?;
+        Ok(
+            json!({"manifest":manifest,"warning":"This backup is not encrypted and can be read by anyone who obtains it."}),
+        )
+    })())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn inspect_portable_backup(payload: Option<Value>) -> Envelope<Value> {
+    result((|| {
+        let value = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let report = crate::infra::portable_backup::import_portable(
+            &portable_path(required(&value, "archivePath")?, true)?,
+            &runtime_database_file()?,
+            true,
+        )?;
+        serde_json::to_value(report).map_err(|_| AppError::Internal)
+    })())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn import_portable_backup(payload: Option<Value>) -> Envelope<Value> {
+    result((|| {
+        let value = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        if value.get("confirmed").and_then(Value::as_bool) != Some(true) {
+            return Err(AppError::Validation("confirmed must be true".into()));
+        }
+        let report = crate::infra::portable_backup::import_portable(
+            &portable_path(required(&value, "archivePath")?, true)?,
+            &runtime_database_file()?,
+            false,
+        )?;
+        let mut output = serde_json::to_value(report).map_err(|_| AppError::Internal)?;
+        output["restartRequired"] = Value::Bool(true);
+        Ok(output)
+    })())
 }
 fn reconcile_credential_target<S: SecretStore>(
     store: &S,
@@ -218,7 +348,9 @@ fn llm_generate(c: &Connection, prompt: String) -> Result<String, AppError> {
     }
     struct Sink;
     impl EventSink for Sink {
-        fn emit(&mut self, _: StreamEvent) {}
+        fn emit(&mut self, event: StreamEvent) {
+            emit_stream_event(event)
+        }
     }
     let request = GenerationRequest {
         messages: vec![LlmMessage {
@@ -246,11 +378,37 @@ pub(crate) fn generate_for_persona(
     prompt: String,
     cancel: &crate::infra::llm::CancellationToken,
 ) -> Result<String, AppError> {
+    generate_result_for_persona(persona_id, prompt, cancel).map(|result| result.text)
+}
+pub(crate) fn generate_result_for_persona(
+    persona_id: Option<&str>,
+    prompt: String,
+    cancel: &crate::infra::llm::CancellationToken,
+) -> Result<crate::domain::llm::GenerationResult, AppError> {
+    generate_request_for_persona(
+        persona_id,
+        crate::domain::llm::GenerationRequest {
+            messages: vec![crate::domain::llm::LlmMessage {
+                role: crate::domain::llm::LlmRole::User,
+                content: prompt,
+            }],
+            preferred: None,
+            temperature: 0.2,
+            max_output_tokens: 1200,
+        },
+        cancel,
+    )
+}
+fn generate_request_for_persona(
+    persona_id: Option<&str>,
+    request: crate::domain::llm::GenerationRequest,
+    cancel: &crate::infra::llm::CancellationToken,
+) -> Result<crate::domain::llm::GenerationResult, AppError> {
     use crate::{
         application::llm_orchestration::{
             generate_with_fallback, EventSink, RetryPolicy, RetrySleeper,
         },
-        domain::llm::{GenerationRequest, LlmMessage, LlmRole, ModelRef, StreamEvent},
+        domain::llm::{ModelRef, StreamEvent},
         infra::llm::{OpenAiCompatibleProvider, ProviderConfig},
     };
     let c = connection()?;
@@ -323,17 +481,10 @@ pub(crate) fn generate_for_persona(
     }
     struct Sink;
     impl EventSink for Sink {
-        fn emit(&mut self, _: StreamEvent) {}
+        fn emit(&mut self, event: StreamEvent) {
+            emit_stream_event(event)
+        }
     }
-    let request = GenerationRequest {
-        messages: vec![LlmMessage {
-            role: LlmRole::User,
-            content: prompt,
-        }],
-        preferred: None,
-        temperature: 0.2,
-        max_output_tokens: 1200,
-    };
     generate_with_fallback(
         &refs,
         &routes,
@@ -343,8 +494,87 @@ pub(crate) fn generate_for_persona(
         cancel,
         &mut Sink,
     )
-    .map(|r| r.text)
-    .map_err(|e| AppError::Unavailable(e.message))
+    .map_err(|e| match e.kind {
+        crate::domain::llm::LlmErrorKind::Cancelled => AppError::Cancelled,
+        _ => AppError::Unavailable(e.message),
+    })
+}
+fn ordered_model_routes(
+    c: &Connection,
+    persona_id: Option<&str>,
+) -> Result<Vec<(String, String)>, AppError> {
+    let preferred = persona_id.and_then(|id| {
+        c.query_row(
+            "SELECT preferred_model FROM personas WHERE id=?1",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+    });
+    let mut s =
+        c.prepare("SELECT name,default_model FROM provider_configs WHERE enabled=1 ORDER BY name")?;
+    let mut routes = s
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(pref) = preferred {
+        routes.sort_by_key(|(provider, model)| {
+            if pref == *model || pref == *provider || pref == format!("{provider}/{model}") {
+                0
+            } else {
+                1
+            }
+        });
+    }
+    Ok(routes)
+}
+fn first_route_cache(
+    routes: &[(String, String)],
+    request: &crate::domain::llm::GenerationRequest,
+    operation: &str,
+    prompt_version: &str,
+    now: i64,
+) -> Result<Option<crate::domain::llm::GenerationResult>, AppError> {
+    if let Some((provider, model)) = routes.first() {
+        let key = crate::infra::llm_cache::key(operation, prompt_version, provider, model, request);
+        if let Some(hit) = crate::infra::llm_cache::get(&key, now)? {
+            if hit.provider == *provider && hit.model == *model {
+                return Ok(Some(hit));
+            }
+        }
+    }
+    Ok(None)
+}
+fn generate_request_for_persona_cached(
+    persona_id: Option<&str>,
+    request: crate::domain::llm::GenerationRequest,
+    cancel: &crate::infra::llm::CancellationToken,
+    operation: &str,
+    prompt_version: &str,
+) -> Result<(crate::domain::llm::GenerationResult, bool), AppError> {
+    let _flight = crate::infra::llm_cache::single_flight();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let c = connection()?;
+    let routes = ordered_model_routes(&c, persona_id)?;
+    drop(c);
+    // A cached fallback must never bypass a healthy preferred route. Therefore only
+    // the first effective route is eligible before live fallback orchestration.
+    if let Some(hit) = first_route_cache(&routes, &request, operation, prompt_version, now)? {
+        return Ok((hit, true));
+    }
+    let result = generate_request_for_persona(persona_id, request.clone(), cancel)?;
+    let key = crate::infra::llm_cache::key(
+        operation,
+        prompt_version,
+        &result.provider,
+        &result.model,
+        &request,
+    );
+    crate::infra::llm_cache::put_success(&key, operation, prompt_version, &result, now)?;
+    Ok((result, false))
 }
 fn required<'a>(v: &'a Value, key: &str) -> Result<&'a str, AppError> {
     v.get(key)
@@ -358,8 +588,80 @@ fn result<T: serde::Serialize>(v: Result<T, AppError>) -> Envelope<Value> {
         Err(e) => Envelope::from(Err::<Value, _>(e)),
     }
 }
+pub(crate) fn structure_experience_with_cancel(
+    payload: Option<Value>,
+    cancel: &crate::infra::llm::CancellationToken,
+) -> Envelope<Value> {
+    structure_experience_with_generator(payload, cancel, |persona, request, cancel| {
+        generate_request_for_persona_cached(
+            persona,
+            request.clone(),
+            cancel,
+            "structure_experience",
+            crate::application::experience_structuring::PROMPT_VERSION,
+        )
+        .map_err(|e| crate::domain::llm::LlmError {
+            kind: match e {
+                AppError::Cancelled => crate::domain::llm::LlmErrorKind::Cancelled,
+                _ => crate::domain::llm::LlmErrorKind::Provider,
+            },
+            message: format!("{e:?}"),
+        })
+    })
+}
+fn structure_experience_with_generator<F>(
+    payload: Option<Value>,
+    cancel: &crate::infra::llm::CancellationToken,
+    mut generate: F,
+) -> Envelope<Value>
+where
+    F: FnMut(
+        Option<&str>,
+        &crate::domain::llm::GenerationRequest,
+        &crate::infra::llm::CancellationToken,
+    )
+        -> Result<(crate::domain::llm::GenerationResult, bool), crate::domain::llm::LlmError>,
+{
+    result((|| {
+        let value = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let raw = required(&value, "rawDescription")?;
+        let persona = value.get("personaId").and_then(Value::as_str);
+        let mut cache_hit = false;
+        let mut preview =
+            crate::application::experience_structuring::structure_with_generator(raw, |request| {
+                let (result, hit) = generate(persona, request, cancel)?;
+                cache_hit = hit;
+                Ok(result)
+            })
+            .map_err(|e| match e {
+                crate::application::experience_structuring::StructureError::InvalidInput(m)
+                | crate::application::experience_structuring::StructureError::InvalidOutput(m) => {
+                    AppError::Validation(m)
+                }
+                crate::application::experience_structuring::StructureError::Llm(e) => {
+                    match e.kind {
+                        crate::domain::llm::LlmErrorKind::Cancelled => AppError::Cancelled,
+                        _ => AppError::Unavailable(e.message),
+                    }
+                }
+            })?;
+        preview.cache_hit = cache_hit;
+        Ok(preview)
+    })())
+}
 fn exp_json(e: &Experience) -> Value {
-    json!({"id":e.id,"userId":e.user_id,"type":match e.kind{ExperienceType::Work=>"work",ExperienceType::Project=>"project",ExperienceType::Education=>"education",ExperienceType::Certification=>"certification"},"title":e.title,"organization":e.organization,"startDate":e.start_date,"endDate":e.end_date,"rawDescription":e.raw_description,"structuredAchievements":e.structured_achievements,"skillsDemonstrated":e.skills_demonstrated,"status":match e.status{ExperienceStatus::Draft=>"draft",ExperienceStatus::Confirmed=>"confirmed",ExperienceStatus::Discarded=>"discarded",ExperienceStatus::Archived=>"archived"},"version":e.version})
+    json!({"id":e.id,"userId":e.user_id,"type":match e.kind{ExperienceType::Work=>"work",ExperienceType::Project=>"project",ExperienceType::Education=>"education",ExperienceType::Certification=>"certification"},"title":e.title,"organization":e.organization,"startDate":e.start_date,"endDate":e.end_date,"rawDescription":e.raw_description,"structuredAchievements":e.structured_achievements,"skillsDemonstrated":e.skills_demonstrated,"industryTags":e.industry_tags,"educationLevel":e.education_level.as_ref().map(EducationLevel::as_str).unwrap_or("none"),"status":match e.status{ExperienceStatus::Draft=>"draft",ExperienceStatus::Confirmed=>"confirmed",ExperienceStatus::Discarded=>"discarded",ExperienceStatus::Archived=>"archived"},"version":e.version})
+}
+fn exp_json_with_overlaps(e: &Experience, values: &[Experience]) -> Value {
+    let mut value = exp_json(e);
+    let ids = experiences::overlapping_ids(e, values);
+    value["overlapExperienceIds"] = json!(ids);
+    value["warnings"] = if ids.is_empty() {
+        json!([])
+    } else {
+        json!([{"code":"DATE_OVERLAP","experienceIds":ids}])
+    };
+    value
 }
 fn persona_json(p: Persona) -> Value {
     json!({"id":p.id,"userId":p.user_id,"name":p.name,"isDefault":p.is_default,"identityStatement":p.identity_statement,"careerNarrative":p.career_narrative,"toneStyle":p.tone_style,"capabilityWeights":p.capability_weights.into_iter().collect::<std::collections::BTreeMap<_,_>>(),"targetJobProfiles":p.target_job_profiles,"maxExperiences":p.max_experiences,"preferredModel":p.preferred_model})
@@ -382,6 +684,17 @@ fn exp_status(v: &str) -> Result<ExperienceStatus, AppError> {
         _ => Err(AppError::Validation("invalid experience status".into())),
     }
 }
+fn education_level(value: Option<&Value>) -> Result<Option<EducationLevel>, AppError> {
+    let Some(raw) = value.and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    if raw.eq_ignore_ascii_case("none") || raw.trim().is_empty() {
+        return Ok(None);
+    }
+    EducationLevel::parse(raw)
+        .ok_or_else(|| AppError::Validation("invalid educationLevel".into()))
+        .map(Some)
+}
 fn str_vec(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|a| {
@@ -398,18 +711,54 @@ pub fn get_experiences(payload: Option<Value>) -> Envelope<Value> {
     result((|| {
         let c = connection()?;
         let r = SqliteExperienceRepository::new(&c);
+        let values = r.list(
+            payload
+                .as_ref()
+                .and_then(|v| v.get("userId"))
+                .and_then(Value::as_str)
+                .unwrap_or("default"),
+        )?;
         Ok(Value::Array(
-            r.list(
-                payload
-                    .as_ref()
-                    .and_then(|v| v.get("userId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("default"),
-            )?
-            .iter()
-            .map(exp_json)
-            .collect(),
+            values
+                .iter()
+                .map(|e| exp_json_with_overlaps(e, &values))
+                .collect(),
         ))
+    })())
+}
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn get_experience_revisions(payload: Option<Value>) -> Envelope<Value> {
+    result((|| {
+        let value = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let id = required(&value, "experienceId")?;
+        let connection = connection()?;
+        let items = SqliteExperienceRepository::new(&connection).recent_revisions(id)?;
+        Ok(json!({"items": items}))
+    })())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn restore_experience_revision(payload: Option<Value>) -> Envelope<Value> {
+    result((|| {
+        let value = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let id = required(&value, "experienceId")?;
+        let revision = value
+            .get("revision")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0)
+            .ok_or_else(|| AppError::Validation("revision is required".into()))?
+            as u32;
+        let expected = value
+            .get("expectedVersion")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0)
+            .ok_or_else(|| AppError::Validation("expectedVersion is required".into()))?
+            as u32;
+        let connection = connection()?;
+        let repository = SqliteExperienceRepository::new(&connection);
+        let experience = repository.restore_revision(id, revision, expected)?;
+        let values = repository.list(&experience.user_id)?;
+        Ok(exp_json_with_overlaps(&experience, &values))
     })())
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -429,6 +778,12 @@ pub fn save_experience(payload: Option<Value>) -> Envelope<Value> {
                     .and_then(Value::as_str)
                     .map(exp_status)
                     .transpose()?,
+                industry_tags: v.get("industryTags").map(|v| str_vec(Some(v))),
+                education_level: if v.get("educationLevel").is_some() {
+                    Some(education_level(v.get("educationLevel"))?)
+                } else {
+                    None
+                },
             };
             let e = experiences::update(
                 &r,
@@ -440,7 +795,8 @@ pub fn save_experience(payload: Option<Value>) -> Envelope<Value> {
                 &patch,
             )
             .map_err(AppError::from)?;
-            Ok(exp_json(&e))
+            let values = r.list(&e.user_id)?;
+            Ok(exp_json_with_overlaps(&e, &values))
         } else {
             let e = Experience {
                 id: required(&v, "newId")?.into(),
@@ -467,6 +823,8 @@ pub fn save_experience(payload: Option<Value>) -> Envelope<Value> {
                     .into(),
                 structured_achievements: str_vec(v.get("structuredAchievements")),
                 skills_demonstrated: str_vec(v.get("skillsDemonstrated")),
+                industry_tags: str_vec(v.get("industryTags")),
+                education_level: education_level(v.get("educationLevel"))?,
                 status: v
                     .get("status")
                     .and_then(Value::as_str)
@@ -476,7 +834,8 @@ pub fn save_experience(payload: Option<Value>) -> Envelope<Value> {
                 version: 1,
             };
             experiences::create(&r, &e).map_err(AppError::from)?;
-            Ok(exp_json(&e))
+            let values = r.list(&e.user_id)?;
+            Ok(exp_json_with_overlaps(&e, &values))
         }
     })())
 }
@@ -708,6 +1067,8 @@ pub fn import_experiences(payload: Option<Value>) -> Envelope<Value> {
                 raw_description: raw.into(),
                 structured_achievements: str_vec(x.get("structuredAchievements")),
                 skills_demonstrated: str_vec(x.get("skillsDemonstrated")),
+                industry_tags: str_vec(x.get("industryTags")),
+                education_level: education_level(x.get("educationLevel"))?,
                 status: ExperienceStatus::Confirmed,
                 version: 1,
             });
@@ -726,7 +1087,7 @@ pub fn import_file(payload: Option<Value>) -> Envelope<Value> {
         let v = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
         let name = required(&v, "fileName")?;
         let encoded = required(&v, "base64Content")?;
-        const MAX_ENCODED: usize = ((20 * 1024 * 1024 + 2) / 3) * 4;
+        const MAX_ENCODED: usize = (20usize * 1024 * 1024).div_ceil(3) * 4;
         if encoded.len() > MAX_ENCODED {
             return Err(AppError::Validation("file exceeds 20 MiB".into()));
         }
@@ -867,10 +1228,10 @@ pub fn parse_jd(jd_text: String) -> Envelope<Value> {
     match crate::application::jobs::parse_jd_locally(&jd_text) {
         Ok(v) => {
             let id = stable_id("j", &[&v.raw_text]);
-            let saved=connection().and_then(|c|c.execute("INSERT INTO job_descs(id,raw_text,title,years_of_experience,parsed_skills,source) VALUES(?1,?2,?3,?4,?5,'manual') ON CONFLICT(id) DO NOTHING",rusqlite::params![id,v.raw_text,v.title,v.minimum_years.map(|n|n.to_string()),serde_json::to_string(&v.required_skills).unwrap_or_else(|_|"[]".into())]).map(|_|()).map_err(AppError::from));
+            let saved=connection().and_then(|c|c.execute("INSERT INTO job_descs(id,raw_text,title,years_of_experience,parsed_skills,industry_tags,education_levels,source) VALUES(?1,?2,?3,?4,?5,?6,?7,'manual') ON CONFLICT(id) DO NOTHING",rusqlite::params![id,v.raw_text,v.title,v.minimum_years.map(|n|n.to_string()),serde_json::to_string(&v.required_skills).unwrap_or_else(|_|"[]".into()),serde_json::to_string(&v.industry_terms).unwrap_or_else(|_|"[]".into()),serde_json::to_string(&v.education_terms).unwrap_or_else(|_|"[]".into())]).map(|_|()).map_err(AppError::from));
             match saved {
                 Ok(()) => Envelope::ok(
-                    json!({"id":id,"title":v.title,"requiredSkills":v.required_skills,"minimumYears":v.minimum_years,"rawText":v.raw_text}),
+                    json!({"id":id,"title":v.title,"requiredSkills":v.required_skills,"minimumYears":v.minimum_years,"industryTags":v.industry_terms,"educationLevels":v.education_terms,"rawText":v.raw_text}),
                 ),
                 Err(e) => Envelope::from(Err::<Value, _>(e)),
             }
@@ -910,8 +1271,8 @@ pub fn collect_job_url(payload: Option<Value>) -> Envelope<Value> {
 pub fn list_jobs(_payload: Option<Value>) -> Envelope<Value> {
     result((|| {
         let c = connection()?;
-        let mut s=c.prepare("SELECT id,raw_text,title,company,years_of_experience,parsed_skills,source FROM job_descs ORDER BY created_at DESC")?;
-        let rows=s.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"rawText":r.get::<_,String>(1)?,"title":r.get::<_,Option<String>>(2)?,"company":r.get::<_,Option<String>>(3)?,"yearsOfExperience":r.get::<_,Option<String>>(4)?,"parsedSkills":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(5)?.unwrap_or_else(||"[]".into())).unwrap_or(json!([])),"source":r.get::<_,Option<String>>(6)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let mut s=c.prepare("SELECT id,raw_text,title,company,years_of_experience,parsed_skills,source,industry_tags,education_levels FROM job_descs ORDER BY created_at DESC")?;
+        let rows=s.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"rawText":r.get::<_,String>(1)?,"title":r.get::<_,Option<String>>(2)?,"company":r.get::<_,Option<String>>(3)?,"yearsOfExperience":r.get::<_,Option<String>>(4)?,"parsedSkills":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(5)?.unwrap_or_else(||"[]".into())).unwrap_or(json!([])),"source":r.get::<_,Option<String>>(6)?,"industryTags":serde_json::from_str::<Value>(&r.get::<_,String>(7)?).unwrap_or(json!([])),"educationLevels":serde_json::from_str::<Value>(&r.get::<_,String>(8)?).unwrap_or(json!([]))})))?.collect::<Result<Vec<_>,_>>()?;
         Ok(json!(rows))
     })())
 }
@@ -933,36 +1294,60 @@ pub fn delete_job(payload: Option<Value>) -> Envelope<Value> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn match_job(payload: Option<Value>) -> Envelope<Value> {
     result((|| {
-        use crate::domain::jobs::{score_match, CandidateEvidence, ParsedJob};
+        use crate::domain::jobs::{score_match, ParsedJob};
         let v = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
         let jid = required(&v, "jobDescId")?;
         let pid = required(&v, "personaId")?;
         let c = connection()?;
-        let (skills,years):(String,Option<String>)=c.query_row("SELECT COALESCE(parsed_skills,'[]'),years_of_experience FROM job_descs WHERE id=?1",[jid],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|if matches!(e,rusqlite::Error::QueryReturnedNoRows){AppError::NotFound("job".into())}else{e.into()})?;
+        let (skills,years,raw,job_industry,job_education):(String,Option<String>,String,String,String)=c.query_row("SELECT COALESCE(parsed_skills,'[]'),years_of_experience,raw_text,COALESCE(industry_tags,'[]'),COALESCE(education_levels,'[]') FROM job_descs WHERE id=?1",[jid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|e|if matches!(e,rusqlite::Error::QueryReturnedNoRows){AppError::NotFound("job".into())}else{e.into()})?;
         let persona = SqlitePersonaRepository::new(&c)
             .get(pid)?
             .ok_or_else(|| AppError::NotFound("persona".into()))?;
+        let parsed = crate::application::jobs::parse_jd_locally(&raw)
+            .map_err(|_| AppError::Validation("stored job description is blank".into()))?;
+        let persisted_job_industry =
+            serde_json::from_str::<Vec<String>>(&job_industry).unwrap_or_default();
+        let persisted_job_education =
+            serde_json::from_str::<Vec<String>>(&job_education).unwrap_or_default();
         let job = ParsedJob {
             required_skills: serde_json::from_str(&skills).unwrap_or_default(),
             minimum_years: years.and_then(|x| x.parse().ok()),
+            industry_terms: if persisted_job_industry.is_empty() {
+                parsed.industry_terms
+            } else {
+                persisted_job_industry
+            },
+            education_terms: if persisted_job_education.is_empty() {
+                parsed.education_terms
+            } else {
+                persisted_job_education
+            },
+            raw_text: raw,
             ..Default::default()
         };
-        let candidate = CandidateEvidence {
-            skills: persona
-                .capability_weights
-                .into_iter()
-                .map(|x| x.0)
-                .collect(),
-            years_experience: 0.0,
-            industry_terms: vec![],
-            education_terms: vec![],
-        };
+        let candidate_experiences =
+            SqliteExperienceRepository::new(&c).list_confirmed(&persona.user_id)?;
+        let candidate_industry_persisted = candidate_experiences
+            .iter()
+            .any(|e| !e.industry_tags.is_empty());
+        let candidate_education_persisted = candidate_experiences
+            .iter()
+            .any(|e| e.education_level.is_some());
+        let candidate =
+            crate::application::jobs::candidate_evidence(&persona, &candidate_experiences);
         let m = score_match(&job, &candidate);
         let id = stable_id("m", &[jid, pid]);
-        let breakdown = json!({"skills":m.skill_score,"experience":m.experience_score,"industry":m.industry_score,"education":m.education_score});
+        let evidence_sources = json!({"jobIndustry":if serde_json::from_str::<Vec<String>>(&job_industry).unwrap_or_default().is_empty(){"legacy_heuristic"}else{"persisted"},"jobEducation":if serde_json::from_str::<Vec<String>>(&job_education).unwrap_or_default().is_empty(){"legacy_heuristic"}else{"persisted"},"candidateIndustry":if candidate_industry_persisted{"persisted"}else{"legacy_heuristic"},"candidateEducation":if candidate_education_persisted{"persisted"}else{"legacy_heuristic"},"candidateSkills":"persisted","candidateExperience":"persisted"});
+        let breakdown = json!({"skills":m.skill_score,"experience":m.experience_score,"industry":m.industry_score,"education":m.education_score,"evidenceSources":evidence_sources});
         c.execute("INSERT INTO job_matches(id,persona_id,job_desc_id,match_score,matched_skills,missing_skills,score_breakdown,tracking_status) VALUES(?1,?2,?3,?4,?5,?6,?7,'new') ON CONFLICT(id) DO UPDATE SET match_score=excluded.match_score,matched_skills=excluded.matched_skills,missing_skills=excluded.missing_skills,score_breakdown=excluded.score_breakdown,updated_at=CURRENT_TIMESTAMP",rusqlite::params![id,pid,jid,m.total,serde_json::to_string(&m.matched_skills).unwrap(),serde_json::to_string(&m.missing_skills).unwrap(),breakdown.to_string()])?;
+        c.execute("INSERT INTO job_status_events(match_id,from_status,to_status) SELECT ?1,NULL,'new' WHERE NOT EXISTS(SELECT 1 FROM job_status_events WHERE match_id=?1)",[&id])?;
+        let (updated_at, version): (String, i64) = c.query_row(
+            "SELECT updated_at,version FROM job_matches WHERE id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         Ok(
-            json!({"id":id,"matchScore":m.total,"matchedSkills":m.matched_skills,"missingSkills":m.missing_skills,"scoreBreakdown":breakdown}),
+            json!({"id":id,"personaId":pid,"jobDescId":jid,"matchScore":m.total,"matchedSkills":m.matched_skills,"missingSkills":m.missing_skills,"trackingStatus":"new","scoreBreakdown":breakdown,"evidenceSources":evidence_sources,"updatedAt":updated_at,"version":version}),
         )
     })())
 }
@@ -971,8 +1356,8 @@ pub fn get_job_matches(payload: Option<Value>) -> Envelope<Value> {
     result((|| {
         let v = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
         let c = connection()?;
-        let mut s=c.prepare("SELECT id,persona_id,job_desc_id,match_score,matched_skills,missing_skills,score_breakdown,tracking_status FROM job_matches WHERE job_desc_id=?1 ORDER BY match_score DESC")?;
-        let rows=s.query_map([required(&v,"jobDescId")?],|r|Ok(json!({"id":r.get::<_,String>(0)?,"personaId":r.get::<_,String>(1)?,"jobDescId":r.get::<_,String>(2)?,"matchScore":r.get::<_,u8>(3)?,"matchedSkills":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(4)?.unwrap_or_else(||"[]".into())).unwrap_or(json!([])),"missingSkills":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(5)?.unwrap_or_else(||"[]".into())).unwrap_or(json!([])),"scoreBreakdown":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(6)?.unwrap_or_else(||"{}".into())).unwrap_or(json!({})),"trackingStatus":r.get::<_,String>(7)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let mut s=c.prepare("SELECT id,persona_id,job_desc_id,match_score,matched_skills,missing_skills,score_breakdown,tracking_status,updated_at,version FROM job_matches WHERE job_desc_id=?1 ORDER BY updated_at DESC,id DESC")?;
+        let rows=s.query_map([required(&v,"jobDescId")?],|r|{let breakdown=serde_json::from_str::<Value>(&r.get::<_,Option<String>>(6)?.unwrap_or_else(||"{}".into())).unwrap_or(json!({}));let evidence=breakdown.get("evidenceSources").cloned().unwrap_or_else(||json!({}));Ok(json!({"id":r.get::<_,String>(0)?,"personaId":r.get::<_,String>(1)?,"jobDescId":r.get::<_,String>(2)?,"matchScore":r.get::<_,u8>(3)?,"matchedSkills":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(4)?.unwrap_or_else(||"[]".into())).unwrap_or(json!([])),"missingSkills":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(5)?.unwrap_or_else(||"[]".into())).unwrap_or(json!([])),"trackingStatus":r.get::<_,String>(7)?,"scoreBreakdown":breakdown,"evidenceSources":evidence,"updatedAt":r.get::<_,String>(8)?,"version":r.get::<_,i64>(9)?}))})?.collect::<Result<Vec<_>,_>>()?;
         Ok(json!(rows))
     })())
 }
@@ -997,12 +1382,18 @@ pub fn update_match_status(payload: Option<Value>) -> Envelope<Value> {
         let v = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
         let id = required(&v, "matchId")?;
         let next = required(&v, "status")?;
-        let c = connection()?;
-        let current: String = c
+        let expected = v
+            .get("expectedVersion")
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0)
+            .ok_or_else(|| AppError::Validation("expectedVersion is required".into()))?;
+        let mut c = connection()?;
+        let tx = c.transaction()?;
+        let (current, version): (String, i64) = tx
             .query_row(
-                "SELECT tracking_status FROM job_matches WHERE id=?1",
+                "SELECT tracking_status,version FROM job_matches WHERE id=?1",
                 [id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(|e| {
                 if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
@@ -1011,21 +1402,48 @@ pub fn update_match_status(payload: Option<Value>) -> Envelope<Value> {
                     e.into()
                 }
             })?;
+        if version != expected {
+            return Err(AppError::Conflict("stale job match version".into()));
+        }
         transition(
             st(&current).ok_or_else(|| AppError::Internal)?,
             st(next).ok_or_else(|| AppError::Validation("invalid status".into()))?,
         )
         .map_err(|_| AppError::Conflict("invalid status transition".into()))?;
-        c.execute(
-            "UPDATE job_matches SET tracking_status=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2",
-            rusqlite::params![next, id],
+        let updated=tx.execute("UPDATE job_matches SET tracking_status=?1,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND version=?3",rusqlite::params![next,id,expected])?;
+        if updated != 1 {
+            return Err(AppError::Conflict("stale job match version".into()));
+        }
+        tx.execute(
+            "INSERT INTO job_status_events(match_id,from_status,to_status) VALUES(?1,?2,?3)",
+            rusqlite::params![id, current, next],
         )?;
-        Ok(json!({"id":id,"trackingStatus":next}))
+        let event_id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(json!({"id":id,"trackingStatus":next,"eventId":event_id,"version":expected+1}))
+    })())
+}
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn get_job_status_events(payload: Option<Value>) -> Envelope<Value> {
+    result((|| {
+        let v = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let match_id = required(&v, "matchId")?;
+        let c = connection()?;
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM job_matches WHERE id=?1)",
+            [match_id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(AppError::NotFound("match".into()));
+        }
+        let mut s=c.prepare("SELECT id,match_id,from_status,to_status,changed_at FROM job_status_events WHERE match_id=?1 ORDER BY id")?;
+        let rows=s.query_map([match_id],|r|Ok(json!({"id":r.get::<_,i64>(0)?.to_string(),"matchId":r.get::<_,String>(1)?,"fromStatus":r.get::<_,Option<String>>(2)?,"toStatus":r.get::<_,String>(3)?,"changedAt":r.get::<_,String>(4)?})))?.collect::<Result<Vec<_>,_>>()?;
+        Ok(json!(rows))
     })())
 }
 
 fn skill_json(s: &crate::domain::skills::Skill) -> Value {
-    json!({"id":s.id,"name":s.name,"category":s.category,"description":s.description,"aliases":s.aliases,"prerequisites":s.prerequisites,"level":s.level,"resources":s.resources.iter().map(|r|json!({"kind":r.kind,"title":r.title,"source":r.source,"url":r.url,"estimatedHours":r.estimated_hours})).collect::<Vec<_>>()})
+    json!({"skillId":s.id,"id":s.id,"name":s.name,"category":s.category,"description":s.description,"aliases":s.aliases,"prerequisiteSkillIds":s.prerequisites,"prerequisites":s.prerequisites,"level":s.level,"resources":s.resources.iter().map(|r|json!({"resourceId":stable_id("sr",&[&s.id,&r.url]),"skillId":s.id,"kind":r.kind,"title":r.title,"source":r.source,"url":r.url,"estimatedHours":r.estimated_hours})).collect::<Vec<_>>()})
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_skill_graph(_payload: Option<Value>) -> Envelope<Value> {
@@ -1063,14 +1481,42 @@ pub fn get_skill_resources(payload: Option<Value>) -> Envelope<Value> {
     let Ok(id) = required(&v, "skillId") else {
         return Envelope::error(ErrorCode::Validation, "skillId is required");
     };
-    match crate::infra::skills::builtin_skills(){Ok(v)=>match v.into_iter().find(|s|s.id==id){Some(s)=>Envelope::ok(json!(s.resources.iter().map(|r|json!({"kind":r.kind,"title":r.title,"source":r.source,"url":r.url,"estimatedHours":r.estimated_hours})).collect::<Vec<_>>())),None=>Envelope::error(ErrorCode::NotFound,"skill not found")},Err(_)=>Envelope::error(ErrorCode::Internal,"built-in skill catalog invalid")}
+    match crate::infra::skills::builtin_skills(){Ok(v)=>match v.into_iter().find(|s|s.id==id){Some(s)=>Envelope::ok(json!(s.resources.iter().map(|r|json!({"resourceId":stable_id("sr",&[&s.id,&r.url]),"skillId":s.id,"kind":r.kind,"title":r.title,"source":r.source,"url":r.url,"estimatedHours":r.estimated_hours})).collect::<Vec<_>>())),None=>Envelope::error(ErrorCode::NotFound,"skill not found")},Err(_)=>Envelope::error(ErrorCode::Internal,"built-in skill catalog invalid")}
+}
+fn normalized_learning_items(c: &Connection, path_id: &str) -> Result<Vec<Value>, AppError> {
+    let mut s=c.prepare("SELECT i.id,i.skill_id,i.title,i.resource_url,i.resource_kind,i.estimated_hours,i.status,i.source,i.version,i.completion_note,lc.experience_id FROM learning_items i LEFT JOIN learning_conversions lc ON lc.item_id=i.id WHERE i.path_id=?1 ORDER BY i.id")?;
+    let rows=s.query_map([path_id],|r|Ok(json!({"itemId":r.get::<_,String>(0)?,"skillId":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"resourceUrl":r.get::<_,Option<String>>(3)?,"resourceKind":r.get::<_,String>(4)?,"estimatedHours":r.get::<_,i64>(5)?,"status":r.get::<_,String>(6)?,"source":r.get::<_,String>(7)?,"version":r.get::<_,i64>(8)?,"completionNote":r.get::<_,Option<String>>(9)?,"convertedExperienceId":r.get::<_,Option<String>>(10)?})))?.collect::<Result<Vec<_>,_>>()?;
+    Ok(rows)
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub fn get_learning_paths_by_source(_payload: Option<Value>) -> Envelope<Value> {
+pub fn get_learning_paths_by_source(payload: Option<Value>) -> Envelope<Value> {
     result((|| {
         let c = connection()?;
-        let mut s=c.prepare("SELECT id,persona_id,target_gap,items,source_type,status FROM learning_paths ORDER BY created_at DESC")?;
-        let rows=s.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"personaId":r.get::<_,String>(1)?,"targetGap":r.get::<_,Option<String>>(2)?,"items":serde_json::from_str::<Value>(&r.get::<_,Option<String>>(3)?.unwrap_or_else(||"[]".into())).unwrap_or(json!([])),"sourceType":r.get::<_,Option<String>>(4)?,"status":r.get::<_,String>(5)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let source = payload
+            .as_ref()
+            .and_then(|v| v.get("sourceType"))
+            .and_then(Value::as_str);
+        if source.is_some_and(|v| {
+            !["skill_graph", "job_gap", "manual", "llm_with_skill_graph"].contains(&v)
+        }) {
+            return Err(AppError::Validation("invalid sourceType".into()));
+        }
+        let mut s=c.prepare("SELECT id,persona_id,target_gap,source_type,status,context_json,version FROM learning_paths WHERE (?1 IS NULL OR source_type=?1) ORDER BY created_at DESC,id DESC")?;
+        let metadata = s
+            .query_map([source], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(s);
+        let rows=metadata.into_iter().map(|(id,persona,target,source,status,context,version)|{let context_value=serde_json::from_str::<Value>(&context).map_err(|_|AppError::Internal)?;let skill_id=context_value.get("skillId").and_then(Value::as_str).unwrap_or("");let guidance=context_value.get("guidance").and_then(Value::as_str).unwrap_or("");let items=normalized_learning_items(&c,&id)?;Ok(json!({"pathId":id,"personaId":persona,"targetGap":target,"skillId":skill_id,"sourceType":source,"guidance":guidance,"status":status,"context":context_value,"version":version,"items":items}))}).collect::<Result<Vec<_>,AppError>>()?;
         Ok(json!(rows))
     })())
 }
@@ -1088,7 +1534,28 @@ pub fn get_learning_path(payload: Option<Value>) -> Envelope<Value> {
                     || s.aliases.iter().any(|a| a.to_lowercase() == query)
             })
             .ok_or_else(|| AppError::NotFound("skill".into()))?;
-        let c = connection()?;
+        if skill.resources.len() < 3 {
+            return Err(AppError::Validation(
+                "trusted catalog has fewer than three resources for this gap".into(),
+            ));
+        }
+        let mut c = connection()?;
+        let persona_id = if let Some(id) = v.get("personaId").and_then(Value::as_str) {
+            id.to_owned()
+        } else {
+            c.query_row(
+                "SELECT id FROM personas ORDER BY is_default DESC,created_at,id LIMIT 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(|e| {
+                if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
+                    AppError::Validation("personaId is required when no persona exists".into())
+                } else {
+                    e.into()
+                }
+            })?
+        };
         let guidance = llm_generate(
             &c,
             format!(
@@ -1096,9 +1563,17 @@ pub fn get_learning_path(payload: Option<Value>) -> Envelope<Value> {
                 skill.name
             ),
         )?;
-        let items=skill.resources.iter().take(3).map(|r|json!({"id":stable_id("li",&[&skill.id,&r.url]),"skillId":skill.id,"title":r.title,"resourceUrl":r.url,"estimatedHours":r.estimated_hours,"status":"pending","source":r.source})).collect::<Vec<_>>();
+        let path_id = stable_id("lp", &[&persona_id, &skill.id, &guidance]);
+        let items=skill.resources.iter().take(3).map(|r|json!({"itemId":stable_id("li",&[&path_id,&skill.id,&r.url]),"skillId":skill.id,"title":r.title,"resourceUrl":r.url,"resourceKind":r.kind,"estimatedHours":r.estimated_hours,"status":"pending","source":r.source,"version":1,"completionNote":Value::Null,"convertedExperienceId":Value::Null})).collect::<Vec<_>>();
+        let context = json!({"skillId":skill.id,"skillName":skill.name,"requestedSkill":query,"guidance":guidance});
+        let tx = c.transaction()?;
+        tx.execute("INSERT INTO learning_paths(id,persona_id,target_gap,items,source_type,status,context_json,version) VALUES(?1,?2,?3,?4,'llm_with_skill_graph','active',?5,1)",rusqlite::params![path_id,persona_id,skill.name,serde_json::to_string(&items).map_err(|_|AppError::Internal)?,context.to_string()])?;
+        for item in &items {
+            tx.execute("INSERT INTO learning_items(id,path_id,skill_id,title,resource_url,estimated_hours,status,source,resource_kind,version) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?8,1)",rusqlite::params![item["itemId"].as_str(),path_id,skill.id,item["title"].as_str(),item["resourceUrl"].as_str(),item["estimatedHours"].as_u64(),item["source"].as_str(),item["resourceKind"].as_str()])?;
+        }
+        tx.commit()?;
         Ok(
-            json!({"targetGap":skill.name,"sourceType":"llm_with_skill_graph","guidance":guidance,"items":items}),
+            json!({"pathId":path_id,"personaId":persona_id,"targetGap":skill.name,"skillId":skill.id,"sourceType":"llm_with_skill_graph","guidance":guidance,"context":context,"status":"active","version":1,"items":items}),
         )
     })())
 }
@@ -1183,9 +1658,7 @@ pub fn list_custom_skills(payload: Option<Value>) -> Envelope<Value> {
         Ok(json!(rows))
     })())
 }
-fn custom_skill_value(
-    v: &Value,
-) -> Result<(&str, &str, &str, &str, String, String, u8, String), AppError> {
+fn custom_skill_value(v: &Value) -> Result<CustomSkillFields<'_>, AppError> {
     let id = required(v, "id")?;
     let owner = v
         .get("ownerId")
@@ -1273,6 +1746,11 @@ pub fn update_learning_progress(payload: Option<Value>) -> Envelope<Value> {
     result((|| {
         let v = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
         let id = required(&v, "itemId")?;
+        let expected = v
+            .get("expectedVersion")
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0)
+            .ok_or_else(|| AppError::Validation("expectedVersion is required".into()))?;
         let next = required(&v, "status")?;
         if !["pending", "in_progress", "completed", "skipped"].contains(&next) {
             return Err(AppError::Validation("invalid learning status".into()));
@@ -1284,12 +1762,13 @@ pub fn update_learning_progress(payload: Option<Value>) -> Envelope<Value> {
         {
             return Err(AppError::Validation("completionNote is required".into()));
         }
-        let c = connection()?;
-        let current: String = c
+        let mut c = connection()?;
+        let tx = c.transaction()?;
+        let (current, version): (String, i64) = tx
             .query_row(
-                "SELECT status FROM learning_items WHERE id=?1 AND path_id=?2",
+                "SELECT status,version FROM learning_items WHERE id=?1 AND path_id=?2",
                 rusqlite::params![id, required(&v, "pathId")?],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(|e| {
                 if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
@@ -1298,6 +1777,9 @@ pub fn update_learning_progress(payload: Option<Value>) -> Envelope<Value> {
                     e.into()
                 }
             })?;
+        if version != expected {
+            return Err(AppError::Conflict("stale learning item version".into()));
+        }
         let valid = current == next
             || matches!(
                 (current.as_str(), next),
@@ -1309,8 +1791,23 @@ pub fn update_learning_progress(payload: Option<Value>) -> Envelope<Value> {
                 "invalid learning status transition".into(),
             ));
         }
-        c.execute("UPDATE learning_items SET status=?1,completion_note=COALESCE(?2,completion_note),updated_at=CURRENT_TIMESTAMP WHERE id=?3",rusqlite::params![next,v.get("completionNote").and_then(Value::as_str),id])?;
-        Ok(json!({"itemId":id,"status":next}))
+        let n=tx.execute("UPDATE learning_items SET status=?1,completion_note=COALESCE(?2,completion_note),version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND version=?4",rusqlite::params![next,v.get("completionNote").and_then(Value::as_str),id,expected])?;
+        if n != 1 {
+            return Err(AppError::Conflict("stale learning item version".into()));
+        }
+        tx.execute(
+            "UPDATE learning_paths SET version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+            [required(&v, "pathId")?],
+        )?;
+        let path_version: i64 = tx.query_row(
+            "SELECT version FROM learning_paths WHERE id=?1",
+            [required(&v, "pathId")?],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok(
+            json!({"itemId":id,"status":next,"version":expected+1,"pathVersion":path_version,"completionNote":v.get("completionNote").and_then(Value::as_str)}),
+        )
     })())
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1319,6 +1816,15 @@ pub fn complete_learning_to_experience(payload: Option<Value>) -> Envelope<Value
         let v = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
         let item = required(&v, "itemId")?;
         let exp = required(&v, "experienceId")?;
+        let edited_title = required(&v, "title")?.trim();
+        let edited_organization = required(&v, "organization")?.trim();
+        let edited_raw = required(&v, "rawDescription")?.trim();
+        if edited_title.len() > 200 || edited_organization.len() > 200 || edited_raw.len() > 100_000
+        {
+            return Err(AppError::Validation(
+                "learning experience fields exceed limits".into(),
+            ));
+        }
         let mut c = connection()?;
         let tx = c.transaction()?;
         let (skill, title, note, status): (String, String, Option<String>, String) = tx
@@ -1347,13 +1853,21 @@ pub fn complete_learning_to_experience(payload: Option<Value>) -> Envelope<Value
         )? {
             return Err(AppError::Conflict("learning item already converted".into()));
         }
-        tx.execute("INSERT INTO experiences(id,user_id,type,title,raw_description,skills_demonstrated,status,version) VALUES(?1,'default','project',?2,?3,?4,'confirmed',1)",rusqlite::params![exp,format!("学习成果：{title}"),note,json!([skill]).to_string()])?;
-        tx.execute(
-            "INSERT INTO learning_conversions(item_id,experience_id) VALUES(?1,?2)",
-            rusqlite::params![item, exp],
+        // Conversion creates an editable draft. Confirmation/discard continues
+        // through the ordinary experience lifecycle and optimistic versioning.
+        tx.execute("INSERT INTO experiences(id,user_id,type,title,organization,raw_description,skills_demonstrated,status,version) VALUES(?1,'default','project',?2,?3,?4,?5,'draft',1)",rusqlite::params![exp,edited_title,edited_organization,edited_raw,json!([skill]).to_string()])?;
+        append_experience_revision(&tx, exp, "create").map_err(AppError::from)?;
+        let path_id: String = tx.query_row(
+            "SELECT path_id FROM learning_items WHERE id=?1",
+            [item],
+            |r| r.get(0),
         )?;
+        tx.execute("INSERT INTO learning_conversions(item_id,experience_id,source_item_id,source_path_id,source_skill_id,source_title,completion_note_snapshot) VALUES(?1,?2,?1,?3,?4,?5,?6)",rusqlite::params![item,exp,path_id,skill,title,note])?;
+        let conversion_id = tx.last_insert_rowid();
         tx.commit()?;
-        Ok(json!({"experienceId":exp,"converted":true}))
+        Ok(
+            json!({"experienceId":exp,"converted":true,"conversionId":conversion_id.to_string(),"sourceSnapshot":{"itemId":item,"pathId":path_id,"skillId":skill,"title":title,"completionNote":note},"draft":{"id":exp,"version":1,"status":"draft","title":edited_title,"organization":edited_organization,"rawDescription":edited_raw,"sourceLearningTitle":title,"completionNote":note}}),
+        )
     })())
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1486,6 +2000,135 @@ pub(crate) mod tests {
         assert_eq!(expected, CONTRACT_COMMANDS);
     }
     #[test]
+    fn v3_freezes_structure_experience_preview_and_63_commands() {
+        let v: Value =
+            serde_json::from_str(include_str!("../../../contracts/commands/v3/commands.json"))
+                .unwrap();
+        assert_eq!(v["topLevelCommandCount"], 63);
+        assert_eq!(v["topLevelCommandsAdded"][0][0], "previewResume");
+        assert_eq!(v["topLevelCommandsAdded"][1][0], "getJobStatusEvents");
+        assert_eq!(v["topLevelCommandsAdded"][2][0], "checkUpdate");
+        let op = &v["backgroundOperations"]["structure_experience"];
+        assert_eq!(op["request"]["required"], json!(["rawDescription"]));
+        assert_eq!(
+            op["response"]["required"],
+            json!(["draft", "promptVersion", "provider", "model", "warnings"])
+        );
+        assert_eq!(op["response"]["additionalProperties"], false);
+        assert_eq!(
+            op["response"]["draft"]["required"],
+            json!([
+                "type",
+                "title",
+                "organization",
+                "startDate",
+                "endDate",
+                "rawDescription",
+                "structuredAchievements",
+                "skillsDemonstrated",
+                "industryTags",
+                "educationLevel",
+                "status"
+            ])
+        );
+        assert_eq!(op["response"]["draft"]["additionalProperties"], false);
+        assert_eq!(op["response"]["draft"]["status"], "draft");
+        assert_eq!(op["sideEffects"], "none");
+        let invalid = serde_json::to_value(structure_experience_with_cancel(
+            None,
+            &crate::infra::llm::CancellationToken::default(),
+        ))
+        .unwrap();
+        assert_eq!(invalid["error"]["code"], "VALIDATION");
+        assert_eq!(
+            serde_json::to_value(preview_resume(None)).unwrap()["error"]["code"],
+            "VALIDATION"
+        )
+    }
+    #[test]
+    fn structure_experience_interface_path_has_no_database_side_effects() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("structure-runtime.db");
+        drop(crate::infra::db::Database::open_and_migrate(&path).unwrap());
+        std::env::set_var("CAREERCRAFT_DB_PATH", &path);
+        let counts = || {
+            let c = Connection::open(&path).unwrap();
+            ["experiences", "role_experience_weights", "resume_versions"]
+                .into_iter()
+                .map(|table| {
+                    c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                        r.get::<_, u32>(0)
+                    })
+                    .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = counts();
+        let output = r#"{"type":"work","title":"Engineer","organization":null,"startDate":"2024-01","endDate":null,"structuredAchievements":["Built service"],"skillsDemonstrated":["Rust"]}"#;
+        let value = serde_json::to_value(structure_experience_with_generator(
+            Some(json!({"rawDescription":"Built service with Rust"})),
+            &crate::infra::llm::CancellationToken::default(),
+            |_, _, _| {
+                Ok((
+                    crate::domain::llm::GenerationResult {
+                        text: output.into(),
+                        provider: "fake".into(),
+                        model: "fixture".into(),
+                    },
+                    false,
+                ))
+            },
+        ))
+        .unwrap();
+        assert_eq!(value["success"], true);
+        assert_eq!(value["data"]["draft"]["status"], "draft");
+        assert_eq!(counts(), before);
+        std::env::remove_var("CAREERCRAFT_DB_PATH")
+    }
+    #[test]
+    fn get_job_matches_has_named_shape_evidence_and_stable_updated_order() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("match-shape.db");
+        drop(crate::infra::db::Database::open_and_migrate(&path).unwrap());
+        std::env::set_var("CAREERCRAFT_DB_PATH", &path);
+        let c = Connection::open(&path).unwrap();
+        c.execute("INSERT INTO personas(id,user_id,name,is_default,capability_weights,target_job_profiles,max_experiences) VALUES('p','u','P',1,'{}','[]',5)",[]).unwrap();
+        c.execute("INSERT INTO job_descs(id,raw_text) VALUES('j','job')", [])
+            .unwrap();
+        let evidence = json!({"jobIndustry":"persisted","jobEducation":"persisted","candidateIndustry":"persisted","candidateEducation":"persisted","candidateSkills":"persisted","candidateExperience":"persisted"});
+        for id in ["a", "b"] {
+            let breakdown = json!({"skills":50,"experience":25,"industry":15,"education":10,"evidenceSources":evidence});
+            c.execute("INSERT INTO job_matches(id,persona_id,job_desc_id,match_score,matched_skills,missing_skills,score_breakdown,tracking_status,updated_at) VALUES(?1,'p','j',100,'[]','[]',?2,'new','2026-01-01')",rusqlite::params![id,breakdown.to_string()]).unwrap();
+        }
+        drop(c);
+        let value = value(get_job_matches(Some(json!({"jobDescId":"j"}))));
+        let items = value["data"].as_array().unwrap();
+        assert_eq!(items[0]["id"], "b");
+        for item in items {
+            for key in [
+                "id",
+                "personaId",
+                "jobDescId",
+                "matchScore",
+                "matchedSkills",
+                "missingSkills",
+                "trackingStatus",
+                "scoreBreakdown",
+                "evidenceSources",
+                "updatedAt",
+            ] {
+                assert!(item.get(key).is_some(), "missing {key}")
+            }
+            assert_eq!(
+                item["evidenceSources"],
+                item["scoreBreakdown"]["evidenceSources"]
+            )
+        }
+        std::env::remove_var("CAREERCRAFT_DB_PATH")
+    }
+    #[test]
     fn external_url_token_is_bound_and_single_use() {
         let token = issue_open_token("https://jobs.example/role");
         assert_eq!(
@@ -1582,6 +2225,19 @@ pub(crate) mod tests {
         let jid = parsed["data"]["id"].as_str().unwrap();
         let matched = value(match_job(Some(json!({"jobDescId":jid,"personaId":"p1"}))));
         assert_eq!(matched["success"], true);
+        let match_id = matched["data"]["id"].as_str().unwrap();
+        let changed = value(update_match_status(Some(
+            json!({"matchId":match_id,"status":"interested","expectedVersion":1}),
+        )));
+        assert_eq!(changed["success"], true);
+        let stale = value(update_match_status(Some(
+            json!({"matchId":match_id,"status":"applied","expectedVersion":1}),
+        )));
+        assert_eq!(stale["error"]["code"], "CONFLICT");
+        let events = value(get_job_status_events(Some(json!({"matchId":match_id}))));
+        assert_eq!(events["data"].as_array().unwrap().len(), 2);
+        assert_eq!(events["data"][0]["fromStatus"], Value::Null);
+        assert_eq!(events["data"][1]["fromStatus"], "new");
         assert_eq!(value(list_jobs(None))["success"], true);
         assert_eq!(
             value(get_job_matches(Some(json!({"jobDescId":jid}))))["success"],
@@ -1606,7 +2262,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             value(update_match_status(Some(
-                json!({"matchId":"missing","status":"applied"})
+                json!({"matchId":"missing","status":"applied","expectedVersion":1})
             )))["error"]["code"],
             "NOT_FOUND"
         );
@@ -1642,22 +2298,108 @@ pub(crate) mod tests {
         }
         assert_eq!(
             value(update_learning_progress(Some(
-                json!({"pathId":"lp1","itemId":"li1","status":"completed","completionNote":"完成 CLI 项目"})
-            )))["success"],
-            true
+                json!({"pathId":"lp1","itemId":"li1","status":"in_progress","expectedVersion":1})
+            )))["data"]["version"],
+            2
         );
         assert_eq!(
-            value(complete_learning_to_experience(Some(
-                json!({"itemId":"li1","experienceId":"learn-exp"})
-            )))["success"],
-            true
+            value(update_learning_progress(Some(
+                json!({"pathId":"lp1","itemId":"li1","status":"completed","completionNote":"完成 CLI 项目","expectedVersion":2})
+            )))["data"]["version"],
+            3
         );
+        let listed = value(get_learning_paths_by_source(Some(
+            json!({"sourceType":"manual"}),
+        )));
+        assert_eq!(listed["data"][0]["items"][0]["status"], "completed");
+        assert_eq!(listed["data"][0]["items"][0]["version"], 3);
+        assert_eq!(
+            listed["data"][0]["items"][0]["completionNote"],
+            "完成 CLI 项目"
+        );
+        let stale = value(update_learning_progress(Some(
+            json!({"pathId":"lp1","itemId":"li1","status":"skipped","expectedVersion":1}),
+        )));
+        assert_eq!(stale["error"]["code"], "CONFLICT");
+        let invalid_conversion = value(complete_learning_to_experience(Some(
+            json!({"itemId":"li1","experienceId":"bad","title":"","organization":"Self","rawDescription":"Body"}),
+        )));
+        assert_eq!(invalid_conversion["error"]["code"], "VALIDATION");
+        {
+            let c = connection().unwrap();
+            assert_eq!(
+                c.query_row("SELECT COUNT(*) FROM learning_conversions", [], |r| r
+                    .get::<_, u32>(0))
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                c.query_row("SELECT COUNT(*) FROM experiences WHERE id='bad'", [], |r| r
+                    .get::<_, u32>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        let converted = value(complete_learning_to_experience(Some(
+            json!({"itemId":"li1","experienceId":"learn-exp","title":"Edited project","organization":"Self study","rawDescription":"Built an edited CLI"}),
+        )));
+        assert_eq!(converted["success"], true);
+        assert_eq!(converted["data"]["draft"]["status"], "draft");
+        assert_eq!(converted["data"]["draft"]["title"], "Edited project");
+        {
+            let c = connection().unwrap();
+            let row:(String,String,String,String,i64)=c.query_row("SELECT title,organization,raw_description,status,version FROM experiences WHERE id='learn-exp'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+            assert_eq!(
+                row,
+                (
+                    "Edited project".into(),
+                    "Self study".into(),
+                    "Built an edited CLI".into(),
+                    "draft".into(),
+                    1
+                )
+            );
+            let revision: (i64, String) = c.query_row(
+                "SELECT revision,source FROM experience_revisions WHERE experience_id='learn-exp'",
+                [], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).unwrap();
+            assert_eq!(revision, (1, "create".into()));
+        }
         assert_eq!(
             value(complete_learning_to_experience(Some(
-                json!({"itemId":"li1","experienceId":"learn-exp-2"})
+                json!({"itemId":"li1","experienceId":"learn-exp-2","title":"Again","organization":"Self","rawDescription":"Again"})
             )))["error"]["code"],
             "CONFLICT"
         );
+        {
+            let c = connection().unwrap();
+            c.execute("DELETE FROM learning_paths WHERE id='lp1'", [])
+                .unwrap();
+            let after_path:(Option<String>,Option<String>,String)=c.query_row("SELECT item_id,experience_id,completion_note_snapshot FROM learning_conversions",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+            assert_eq!(
+                after_path,
+                (None, Some("learn-exp".into()), "完成 CLI 项目".into())
+            );
+            assert_eq!(
+                c.query_row(
+                    "SELECT COUNT(*) FROM experiences WHERE id='learn-exp'",
+                    [],
+                    |r| r.get::<_, u32>(0)
+                )
+                .unwrap(),
+                1
+            );
+            c.execute("DELETE FROM experiences WHERE id='learn-exp'", [])
+                .unwrap();
+            let after_experience: (Option<String>, Option<String>, String) = c
+                .query_row(
+                    "SELECT item_id,experience_id,source_skill_id FROM learning_conversions",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(after_experience, (None, None, "rust".into()));
+        }
         assert_eq!(
             value(delete_custom_skill(Some(
                 json!({"ownerId":"default","skillId":"cs1"})
@@ -1677,7 +2419,7 @@ pub(crate) mod tests {
         let match_id = matched["data"]["id"].as_str().unwrap();
         assert_eq!(
             value(update_match_status(Some(
-                json!({"matchId":match_id,"status":"applied"})
+                json!({"matchId":match_id,"status":"applied","expectedVersion":2})
             )))["success"],
             true
         );
@@ -1728,7 +2470,7 @@ pub(crate) mod tests {
         let path = dir.path().join("vectors.db");
         drop(crate::infra::db::Database::open_and_migrate(&path).unwrap());
         std::env::set_var("CAREERCRAFT_DB_PATH", &path);
-        let reads: [(&str, fn(Option<Value>) -> Envelope<Value>); 7] = [
+        let reads: [CommandCase; 7] = [
             ("getExperiences", get_experiences),
             ("getPersonas", get_personas),
             ("listJobs", list_jobs),
@@ -1741,7 +2483,7 @@ pub(crate) mod tests {
             let v = value(call(None));
             assert_eq!(v["success"], true, "{name} must return a success envelope")
         }
-        let invalid: [(&str, fn(Option<Value>) -> Envelope<Value>); 38] = [
+        let invalid: [CommandCase; 43] = [
             ("saveExperience", save_experience),
             ("deleteExperience", delete_experience),
             ("getPersonaById", get_persona_by_id),
@@ -1751,6 +2493,10 @@ pub(crate) mod tests {
             ("getExperiencesWithFitScore", get_experiences_with_fit_score),
             ("updateFitScore", update_fit_score),
             ("generateResume", generate_resume),
+            ("previewResume", preview_resume),
+            ("checkUpdate", check_update),
+            ("downloadUpdate", download_update),
+            ("installUpdate", install_update),
             ("exportResumePDF", export_resume_pdf),
             ("chatRefineResume", chat_refine_resume),
             ("saveSettings", save_settings),
@@ -1760,6 +2506,7 @@ pub(crate) mod tests {
             ("matchJob", match_job),
             ("deleteJob", delete_job),
             ("getJobMatches", get_job_matches),
+            ("getJobStatusEvents", get_job_status_events),
             ("updateMatchStatus", update_match_status),
             ("reframeResume", reframe_resume),
             ("getReframeResults", get_reframe_results),
@@ -1789,7 +2536,9 @@ pub(crate) mod tests {
             assert_eq!(v["success"], false, "{name} accepted an invalid payload");
             let code = v["error"]["code"].as_str().unwrap_or("");
             assert!(
-                ["VALIDATION", "NOT_FOUND", "CONFLICT"].contains(&code),
+                ["VALIDATION", "NOT_FOUND", "CONFLICT"].contains(&code)
+                    || (["checkUpdate", "downloadUpdate", "installUpdate"].contains(&name)
+                        && code == "UNAVAILABLE"),
                 "{name} returned forbidden code {code}"
             )
         }
@@ -1800,5 +2549,78 @@ pub(crate) mod tests {
         assert_eq!(diff["success"], false);
         assert_ne!(diff["error"]["code"], "UNAVAILABLE");
         std::env::remove_var("CAREERCRAFT_DB_PATH");
+    }
+    #[test]
+    fn experience_command_closes_lifecycle_and_returns_overlap_warning() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("experience-state.db");
+        drop(crate::infra::db::Database::open_and_migrate(&path).unwrap());
+        std::env::set_var("CAREERCRAFT_DB_PATH", &path);
+        let first = value(save_experience(Some(
+            json!({"newId":"first","type":"work","title":"First","startDate":"2024-01","endDate":"2024-12"}),
+        )));
+        assert_eq!(first["data"]["status"], "draft");
+        let second = value(save_experience(Some(
+            json!({"newId":"second","type":"project","title":"Second","startDate":"2024-06","endDate":"2025-01"}),
+        )));
+        assert_eq!(second["data"]["warnings"][0]["code"], "DATE_OVERLAP");
+        assert_eq!(second["data"]["overlapExperienceIds"], json!(["first"]));
+        let confirmed = value(save_experience(Some(
+            json!({"id":"first","version":1,"status":"confirmed"}),
+        )));
+        assert_eq!(confirmed["data"]["status"], "confirmed");
+        let regression = value(save_experience(Some(
+            json!({"id":"first","version":2,"status":"draft"}),
+        )));
+        assert_eq!(regression["error"]["code"], "CONFLICT");
+        let discarded = value(save_experience(Some(
+            json!({"id":"second","version":1,"status":"discarded"}),
+        )));
+        assert_eq!(discarded["data"]["status"], "discarded");
+        std::env::remove_var("CAREERCRAFT_DB_PATH");
+    }
+    #[test]
+    fn fallback_cache_never_preempts_persona_preferred_route() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("route-cache.db");
+        drop(crate::infra::db::Database::open_and_migrate(&path).unwrap());
+        std::env::set_var("CAREERCRAFT_DB_PATH", &path);
+        let c = Connection::open(&path).unwrap();
+        c.execute("INSERT INTO personas(id,user_id,name,is_default,capability_weights,target_job_profiles,max_experiences,preferred_model) VALUES('p','u','P',1,'{}','[]',5,'preferred/m1')",[]).unwrap();
+        for (name, model) in [("fallback", "m2"), ("preferred", "m1")] {
+            c.execute("INSERT INTO provider_configs(name,base_url,default_model,credential_target,enabled) VALUES(?1,'https://example.com',?2,'ref',1)",rusqlite::params![name,model]).unwrap();
+        }
+        let routes = ordered_model_routes(&c, Some("p")).unwrap();
+        assert_eq!(routes[0], ("preferred".into(), "m1".into()));
+        drop(c);
+        let request = crate::domain::llm::GenerationRequest {
+            messages: vec![crate::domain::llm::LlmMessage {
+                role: crate::domain::llm::LlmRole::User,
+                content: "prompt".into(),
+            }],
+            preferred: None,
+            temperature: 0.2,
+            max_output_tokens: 10,
+        };
+        let fallback_key = crate::infra::llm_cache::key("op", "v", "fallback", "m2", &request);
+        crate::infra::llm_cache::put_success(
+            &fallback_key,
+            "op",
+            "v",
+            &crate::domain::llm::GenerationResult {
+                text: "stale fallback".into(),
+                provider: "fallback".into(),
+                model: "m2".into(),
+            },
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            first_route_cache(&routes, &request, "op", "v", 101).unwrap(),
+            None
+        );
+        std::env::remove_var("CAREERCRAFT_DB_PATH")
     }
 }

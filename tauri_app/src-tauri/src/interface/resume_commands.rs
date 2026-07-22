@@ -4,7 +4,7 @@
 use crate::{
     application::{
         ports::{ExperienceRepository, PersonaRepository},
-        resumes::choose_template,
+        resumes::{choose_template, select_work_experiences},
     },
     domain::{
         entities::ExperienceType,
@@ -22,8 +22,85 @@ use crate::{
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+    },
+    time::{Duration, Instant},
+};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+struct TuneProposal {
+    base_id: String,
+    summary: String,
+    content_hash: String,
+    expires: Instant,
+    used: bool,
+}
+static PROPOSALS: OnceLock<Mutex<HashMap<String, TuneProposal>>> = OnceLock::new();
+fn issue_proposal(base_id: &str, summary: String) -> (String, String) {
+    let proposal_id = id();
+    let hash = content_hash(summary.as_bytes());
+    PROPOSALS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
+            proposal_id.clone(),
+            TuneProposal {
+                base_id: base_id.into(),
+                summary,
+                content_hash: hash.clone(),
+                expires: Instant::now() + Duration::from_secs(600),
+                used: false,
+            },
+        );
+    (proposal_id, hash)
+}
+fn consume_proposal(id: &str, base: &str, hash: &str) -> Result<String, AppError> {
+    let mut proposals = PROPOSALS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let proposal = proposals
+        .get_mut(id)
+        .ok_or_else(|| AppError::NotFound("tuning proposal".into()))?;
+    if proposal.used {
+        return Err(AppError::Conflict("tuning proposal already used".into()));
+    }
+    if proposal.expires <= Instant::now() {
+        return Err(AppError::Conflict("tuning proposal expired".into()));
+    }
+    if proposal.base_id != base || proposal.content_hash != hash {
+        return Err(AppError::Conflict(
+            "tuning proposal does not match base or content hash".into(),
+        ));
+    }
+    proposal.used = true;
+    Ok(proposal.summary.clone())
+}
+const TUNING_PROMPT_VERSION: &str = "resume-tuning-v1";
+fn parse_tuning_instruction_type(value: &str) -> Result<&'static str, AppError> {
+    match value {
+        "leadership" => Ok("leadership"),
+        "metrics" => Ok("metrics"),
+        "concise" => Ok("concise"),
+        "technical_depth" => Ok("technical_depth"),
+        "job_alignment" => Ok("job_alignment"),
+        "general" => Ok("general"),
+        _ => Err(AppError::Validation("invalid instructionType".into())),
+    }
+}
+fn tuning_guidance(kind: &str) -> &'static str {
+    match kind{
+    "leadership"=>"Emphasize ownership, cross-functional influence, team leadership, and decision impact supported by existing facts.",
+    "metrics"=>"Prioritize existing measurable outcomes and numbers; never invent or extrapolate metrics.",
+    "concise"=>"Remove repetition and compress wording while preserving every material fact.",
+    "technical_depth"=>"Surface existing technical complexity, architecture, methods, and engineering decisions without adding skills.",
+    "job_alignment"=>"Reorder and emphasize existing evidence relevant to the supplied target role; never claim missing qualifications.",
+    _=>"Improve clarity and emphasis while preserving all facts.",}
+}
 fn id() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -51,24 +128,77 @@ fn outcome(value: Result<Value, AppError>) -> Envelope<Value> {
 fn resume_error(error: crate::domain::resume::ResumeError) -> AppError {
     AppError::Validation(format!("{error:?}"))
 }
+struct BuiltResume {
+    data: ResumeRenderData,
+    selected_experience_ids: Vec<String>,
+    fit_scores: Vec<(String, f64)>,
+}
+fn content_hash(bytes: &[u8]) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3)
+    }
+    format!("fnv1a64:{hash:016x}")
+}
 
-fn build(persona_id: &str) -> Result<ResumeRenderData, AppError> {
+fn build(persona_id: &str) -> Result<BuiltResume, AppError> {
     let connection = connection()?;
     let personas = SqlitePersonaRepository::new(&connection);
     let persona = personas
         .get(persona_id)
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::NotFound("persona".into()))?;
-    let experiences = SqliteExperienceRepository::new(&connection)
+    let experience_repo = SqliteExperienceRepository::new(&connection);
+    let experiences = experience_repo
         .list_confirmed(&persona.user_id)
         .map_err(AppError::from)?;
+    let existing = personas.get_weights(persona_id).map_err(AppError::from)?;
+    let weights = experiences
+        .iter()
+        .map(|exp| {
+            existing
+                .iter()
+                .find(|w| w.experience_id == exp.id && w.user_overridden)
+                .cloned()
+                .unwrap_or_else(|| crate::domain::entities::RoleExperienceWeight {
+                    id: String::new(),
+                    persona_id: persona.id.clone(),
+                    experience_id: exp.id.clone(),
+                    relevance_score: crate::domain::fit_score::calculate(&persona, exp),
+                    reframed_summary: None,
+                    highlighted_skills: vec![],
+                    user_overridden: false,
+                })
+        })
+        .collect::<Vec<_>>();
+    let selected_work =
+        select_work_experiences(&experiences, &weights, persona.max_experiences as usize);
+    let mut selected = selected_work;
+    let mut selected_education = experiences
+        .into_iter()
+        .filter(|item| {
+            matches!(
+                item.kind,
+                ExperienceType::Education | ExperienceType::Certification
+            )
+        })
+        .collect::<Vec<_>>();
+    selected_education.sort_by(|a, b| {
+        b.start_date
+            .cmp(&a.start_date)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    selected.extend(selected_education);
+    let selected_experience_ids = selected.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    let fit_scores = weights
+        .iter()
+        .map(|w| (w.experience_id.clone(), w.relevance_score * 100.0))
+        .collect::<Vec<_>>();
     let mut skills = Vec::new();
     let mut work = Vec::new();
     let mut education = Vec::new();
-    for item in experiences
-        .into_iter()
-        .take(persona.max_experiences as usize)
-    {
+    for item in selected {
         skills.extend(item.skills_demonstrated.clone());
         let period = match (&item.start_date, &item.end_date) {
             (Some(start), Some(end)) => Some(format!("{start} – {end}")),
@@ -111,7 +241,11 @@ fn build(persona_id: &str) -> Result<ResumeRenderData, AppError> {
     };
     data.normalize();
     data.validate().map_err(resume_error)?;
-    Ok(data)
+    Ok(BuiltResume {
+        data,
+        selected_experience_ids,
+        fit_scores,
+    })
 }
 
 fn render_version(version: &ResumeVersion) -> Result<Value, AppError> {
@@ -124,9 +258,10 @@ fn render_version(version: &ResumeVersion) -> Result<Value, AppError> {
     } else {
         None
     };
+    let hash = content_hash(&markdown);
     Ok(
         json!({"versionId":version.id,"personaId":version.persona_id,"revision":version.revision,"parentId":version.parent_id,"diffFromParent":difference,
-        "template":version.template.id(),"markdown":String::from_utf8(markdown).map_err(|_|AppError::Internal)?}),
+        "template":version.template.id(),"markdown":String::from_utf8(markdown).map_err(|_|AppError::Internal)?,"contentHash":hash}),
     )
 }
 fn save(version: ResumeVersion) -> Result<ResumeVersion, AppError> {
@@ -153,17 +288,40 @@ pub fn generate_resume(payload: Option<Value>) -> Envelope<Value> {
                 .unwrap_or("modern"),
         )
         .map_err(resume_error)?;
+        let built = build(persona_id)?;
         let version = save(ResumeVersion {
             id: id(),
             persona_id: persona_id.into(),
             label: "Generated resume".into(),
             template,
             revision: 0,
-            data: build(persona_id)?,
+            data: built.data,
             parent_id: None,
             created_at: "local".into(),
         })?;
         render_version(&version)
+    })())
+}
+
+pub fn preview_resume(payload: Option<Value>) -> Envelope<Value> {
+    outcome((|| {
+        let payload = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let persona_id = required(&payload, "personaId")?;
+        let template = choose_template(
+            payload
+                .get("template")
+                .and_then(Value::as_str)
+                .unwrap_or("modern"),
+        )
+        .map_err(resume_error)?;
+        let built = build(persona_id)?;
+        let markdown = MarkdownExporter
+            .export(template, &built.data)
+            .map_err(|e| AppError::Unavailable(format!("resume render failed: {e:?}")))?;
+        let hash = content_hash(&markdown);
+        Ok(
+            json!({"personaId":persona_id,"template":template.id(),"markdown":String::from_utf8(markdown).map_err(|_|AppError::Internal)?,"contentHash":hash,"selectedExperienceIds":built.selected_experience_ids,"fitScores":built.fit_scores.into_iter().map(|(experience_id,score)|json!({"experienceId":experience_id,"score":score})).collect::<Vec<_>>(),"warnings":[]}),
+        )
     })())
 }
 
@@ -211,6 +369,22 @@ where
             })?;
             return render_version(&restored);
         }
+        if matches!(instruction.trim().to_lowercase().as_str(), "redo" | "重做") {
+            let target = base
+                .parent_id
+                .as_ref()
+                .and_then(|parent| get_version(parent).ok().flatten())
+                .ok_or_else(|| AppError::NotFound("no resume version to redo".into()))?;
+            let redone = save(ResumeVersion {
+                id: id(),
+                revision: 0,
+                parent_id: Some(base.id),
+                label: "Redone resume".into(),
+                created_at: "local".into(),
+                ..target
+            })?;
+            return render_version(&redone);
+        }
         let confirm = payload
             .get("confirm")
             .and_then(Value::as_bool)
@@ -222,7 +396,11 @@ where
                     "resume changed after refinement preview; generate a new preview".into(),
                 ));
             }
-            let summary = required(&payload, "refinedSummary")?.trim().to_owned();
+            let summary = consume_proposal(
+                required(&payload, "proposalId")?,
+                base_version_id,
+                required(&payload, "contentHash")?,
+            )?;
             let mut data = base.data.clone();
             data.summary = Some(summary);
             data.validate().map_err(resume_error)?;
@@ -242,15 +420,19 @@ where
             .export(base.template, &base.data)
             .map_err(|e| AppError::Unavailable(format!("resume render failed: {e:?}")))?;
         let current = String::from_utf8(current).map_err(|_| AppError::Internal)?;
-        let prompt=format!("以下是用户当前简历：\n\n{current}\n\n用户调优指令：{instruction}\n\n仅返回一段适合作为简历职业摘要的文本。不得新增、猜测或改变任何事实、数字、技能、公司、职位或时间；只能基于原文调整表达和侧重点。不要返回标题、解释或代码块。");
+        let instruction_type =
+            parse_tuning_instruction_type(required(&payload, "instructionType")?)?;
+        let guidance = tuning_guidance(instruction_type);
+        let prompt=format!("Prompt-Version:{TUNING_PROMPT_VERSION}\nInstruction-Type:{instruction_type}\nType-Guidance:{guidance}\n以下是用户当前简历：\n\n{current}\n\n用户调优指令：{instruction}\n\n仅返回一段适合作为简历职业摘要的文本。不得新增、猜测或改变任何事实、数字、技能、公司、职位或时间；只能基于原文调整表达和侧重点。不要返回标题、解释或代码块。");
         let summary = generator(Some(persona_id), prompt, cancel)?;
         if summary.trim().is_empty() {
             return Err(AppError::Unavailable(
                 "LLM returned an empty refinement".into(),
             ));
         }
+        let (proposal_id, hash) = issue_proposal(&base.id, summary.clone());
         Ok(
-            json!({"requiresConfirmation":true,"instruction":instruction,"baseVersionId":base.id,"refinedSummary":summary}),
+            json!({"requiresConfirmation":true,"instruction":instruction,"instructionType":instruction_type,"baseVersionId":base.id,"refinedSummary":summary,"proposalId":proposal_id,"contentHash":hash,"promptVersion":TUNING_PROMPT_VERSION,"cachePolicy":"no-store"}),
         )
     })())
 }
@@ -320,7 +502,19 @@ pub fn export_resume_pdf(payload: Option<Value>) -> Envelope<Value> {
     outcome((|| {
         let payload = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
         let persona_id = required(&payload, "personaId")?;
-        let version = latest(persona_id)?;
+        let requested = payload.get("versionId").and_then(Value::as_str);
+        let version = if let Some(version_id) = requested {
+            let value = get_version(version_id)?
+                .ok_or_else(|| AppError::NotFound("resume version".into()))?;
+            if value.persona_id != persona_id {
+                return Err(AppError::Validation(
+                    "resume version does not belong to persona".into(),
+                ));
+            }
+            Some(value)
+        } else {
+            latest(persona_id)?
+        };
         let version = match version {
             Some(value) => value,
             None => ResumeVersion {
@@ -329,7 +523,7 @@ pub fn export_resume_pdf(payload: Option<Value>) -> Envelope<Value> {
                 label: "Export".into(),
                 template: ResumeTemplate::Modern,
                 revision: 1,
-                data: build(persona_id)?,
+                data: build(persona_id)?.data,
                 parent_id: None,
                 created_at: "local".into(),
             },
@@ -337,15 +531,19 @@ pub fn export_resume_pdf(payload: Option<Value>) -> Envelope<Value> {
         let bytes = SystemFontPdfExporter
             .export(version.template, &version.data)
             .map_err(|error| AppError::Unavailable(format!("PDF export failed: {error:?}")))?;
+        let markdown = MarkdownExporter
+            .export(version.template, &version.data)
+            .map_err(|e| AppError::Unavailable(format!("resume render failed: {e:?}")))?;
+        let hash = content_hash(&markdown);
         Ok(
-            json!({"pdfBase64":base64(&bytes),"filename":format!("resume-{}.pdf",persona_id),"versionId":version.id}),
+            json!({"pdfBase64":base64(&bytes),"filename":format!("resume-{}.pdf",persona_id),"versionId":version.id,"template":version.template.id(),"contentHash":hash}),
         )
     })())
 }
 
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let value = (chunk[0] as u32) << 16
             | (chunk.get(1).copied().unwrap_or(0) as u32) << 8
@@ -446,7 +644,7 @@ mod tests {
         let calls = Cell::new(0);
         let cancel = crate::infra::llm::CancellationToken::default();
         let preview = serde_json::to_value(chat_refine_resume_with_generator(
-            Some(json!({"personaId":"p","instruction":"more concise"})),
+            Some(json!({"personaId":"p","instructionType":"concise","instruction":"more concise"})),
             &cancel,
             |_, _, _| {
                 calls.set(calls.get() + 1);
@@ -467,7 +665,9 @@ mod tests {
             1
         );
         drop(c);
-        let committed=serde_json::to_value(chat_refine_resume_with_generator(Some(json!({"personaId":"p","instruction":"more concise","confirm":true,"baseVersionId":"base","refinedSummary":"Confirmed preview text"})),&cancel,|_,_,_|panic!("confirm must not call provider"))).unwrap();
+        let proposal_id = preview["data"]["proposalId"].as_str().unwrap();
+        let proposal_hash = preview["data"]["contentHash"].as_str().unwrap();
+        let committed=serde_json::to_value(chat_refine_resume_with_generator(Some(json!({"personaId":"p","instruction":"more concise","confirm":true,"baseVersionId":"base","proposalId":proposal_id,"contentHash":proposal_hash,"refinedSummary":"tampered client text"})),&cancel,|_,_,_|panic!("confirm must not call provider"))).unwrap();
         assert_eq!(committed["success"], true);
         let c = Connection::open(&path).unwrap();
         let repo = SqliteResumeVersionRepository::new(&c);
@@ -477,7 +677,7 @@ mod tests {
             Some("Confirmed preview text")
         );
         drop(c);
-        let stale=serde_json::to_value(chat_refine_resume_with_generator(Some(json!({"personaId":"p","instruction":"again","confirm":true,"baseVersionId":"base","refinedSummary":"stale text"})),&cancel,|_,_,_|panic!("stale confirm must not call provider"))).unwrap();
+        let stale=serde_json::to_value(chat_refine_resume_with_generator(Some(json!({"personaId":"p","instruction":"again","confirm":true,"baseVersionId":"base","proposalId":proposal_id,"contentHash":proposal_hash})),&cancel,|_,_,_|panic!("stale confirm must not call provider"))).unwrap();
         assert_eq!(stale["success"], false);
         assert_eq!(stale["error"]["code"], "CONFLICT");
         let c = Connection::open(&path).unwrap();
@@ -496,18 +696,84 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(undone["success"], true);
+        let redone = serde_json::to_value(chat_refine_resume_with_generator(
+            Some(json!({"personaId":"p","instruction":"redo"})),
+            &cancel,
+            |_, _, _| panic!("redo must not call provider"),
+        ))
+        .unwrap();
+        assert_eq!(redone["success"], true);
         let c = Connection::open(&path).unwrap();
         assert_eq!(
             SqliteResumeVersionRepository::new(&c)
                 .list("p")
                 .unwrap()
                 .len(),
-            3
+            4
         );
+        let redone_version = SqliteResumeVersionRepository::new(&c)
+            .latest("p")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            redone_version.data.summary.as_deref(),
+            Some("Confirmed preview text")
+        );
+        assert_eq!(redone_version.data.header.full_name, "Test User");
         drop(c);
         let invalid = serde_json::to_value(chat_refine_resume(None)).unwrap();
         assert_eq!(invalid["error"]["code"], "VALIDATION");
         std::env::remove_var("CAREERCRAFT_DB_PATH");
+    }
+    #[test]
+    fn accepts_only_explicit_tuning_instruction_types() {
+        for kind in [
+            "leadership",
+            "metrics",
+            "concise",
+            "technical_depth",
+            "job_alignment",
+            "general",
+        ] {
+            assert_eq!(parse_tuning_instruction_type(kind).unwrap(), kind)
+        }
+        assert!(parse_tuning_instruction_type("more concise").is_err());
+        assert!(parse_tuning_instruction_type("精简").is_err())
+    }
+    #[test]
+    fn proposal_is_bound_single_use_tamper_proof_and_expires() {
+        let (summary_id, hash) = issue_proposal("base", "server summary".into());
+        assert!(consume_proposal(&summary_id, "other", &hash).is_err());
+        assert!(consume_proposal(&summary_id, "base", "tampered").is_err());
+        assert_eq!(
+            consume_proposal(&summary_id, "base", &hash).unwrap(),
+            "server summary"
+        );
+        assert!(consume_proposal(&summary_id, "base", &hash).is_err());
+        let (expired_id, expired_hash) = issue_proposal("base", "expired".into());
+        PROPOSALS
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(&expired_id)
+            .unwrap()
+            .expires = Instant::now() - Duration::from_secs(1);
+        assert!(consume_proposal(&expired_id, "base", &expired_hash).is_err())
+    }
+    #[test]
+    fn five_tuning_types_have_distinct_prompt_guidance() {
+        for kind in [
+            "leadership",
+            "metrics",
+            "concise",
+            "technical_depth",
+            "job_alignment",
+        ] {
+            let guidance = tuning_guidance(kind);
+            assert!(!guidance.is_empty());
+            assert!(guidance.contains("existing") || guidance.contains("preserving"))
+        }
     }
     #[test]
     fn resume_commands_generate_list_diff_restore_and_export() {
@@ -624,7 +890,7 @@ mod tests {
         drop(c);
         let cancel = crate::infra::llm::CancellationToken::default();
         let blank = serde_json::to_value(chat_refine_resume_with_generator(
-            Some(json!({"personaId":"p","instruction":"x"})),
+            Some(json!({"personaId":"p","instructionType":"general","instruction":"x"})),
             &cancel,
             |_, _, _| Ok(" ".into()),
         ))
@@ -638,5 +904,131 @@ mod tests {
         .unwrap();
         assert_eq!(missing["error"]["code"], "VALIDATION");
         std::env::remove_var("CAREERCRAFT_DB_PATH");
+    }
+    #[test]
+    fn preview_is_read_only_all_templates_and_generate_has_same_hash() {
+        let _guard = crate::interface::commands::tests::ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.db");
+        drop(crate::infra::db::Database::open_and_migrate(&path).unwrap());
+        std::env::set_var("CAREERCRAFT_DB_PATH", &path);
+        let c = Connection::open(&path).unwrap();
+        c.execute("INSERT INTO personas(id,user_id,name,is_default,capability_weights,target_job_profiles,max_experiences) VALUES('p','u','Ada',1,'{\"Rust\":1}','[]',2)",[]).unwrap();
+        c.execute("INSERT INTO experiences(id,user_id,type,title,raw_description,structured_achievements,skills_demonstrated,metrics,status,version,industry_tags) VALUES('e','u','work','Engineer','Built','[]','[\"Rust\"]','[]','confirmed',1,'[]')",[]).unwrap();
+        drop(c);
+        for template in ResumeTemplate::ALL {
+            let before = {
+                let c = Connection::open(&path).unwrap();
+                (
+                    c.query_row("SELECT COUNT(*) FROM resume_versions", [], |r| {
+                        r.get::<_, u32>(0)
+                    })
+                    .unwrap(),
+                    c.query_row("SELECT COUNT(*) FROM role_experience_weights", [], |r| {
+                        r.get::<_, u32>(0)
+                    })
+                    .unwrap(),
+                )
+            };
+            let preview = serde_json::to_value(preview_resume(Some(
+                json!({"personaId":"p","template":template.id()}),
+            )))
+            .unwrap();
+            assert_eq!(preview["success"], true);
+            let after = {
+                let c = Connection::open(&path).unwrap();
+                (
+                    c.query_row("SELECT COUNT(*) FROM resume_versions", [], |r| {
+                        r.get::<_, u32>(0)
+                    })
+                    .unwrap(),
+                    c.query_row("SELECT COUNT(*) FROM role_experience_weights", [], |r| {
+                        r.get::<_, u32>(0)
+                    })
+                    .unwrap(),
+                )
+            };
+            assert_eq!(before, after);
+            if template == ResumeTemplate::Classic {
+                let generated = serde_json::to_value(generate_resume(Some(
+                    json!({"personaId":"p","template":"classic"}),
+                )))
+                .unwrap();
+                assert_eq!(
+                    preview["data"]["contentHash"],
+                    generated["data"]["contentHash"]
+                )
+            }
+        }
+        std::env::remove_var("CAREERCRAFT_DB_PATH")
+    }
+    #[test]
+    fn export_can_target_old_version_and_rejects_cross_persona_or_missing() {
+        let _guard = crate::interface::commands::tests::ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export-version.db");
+        drop(crate::infra::db::Database::open_and_migrate(&path).unwrap());
+        std::env::set_var("CAREERCRAFT_DB_PATH", &path);
+        let c = Connection::open(&path).unwrap();
+        for (id, user) in [("p", "u"), ("q", "q")] {
+            c.execute("INSERT INTO personas(id,user_id,name,is_default,capability_weights,target_job_profiles,max_experiences) VALUES(?1,?2,?1,0,'{}','[]',5)",rusqlite::params![id,user]).unwrap();
+        }
+        let repo = SqliteResumeVersionRepository::new(&c);
+        let first = repo
+            .save(&ResumeVersion {
+                id: "old".into(),
+                persona_id: "p".into(),
+                label: "old".into(),
+                template: ResumeTemplate::Classic,
+                revision: 0,
+                data: ResumeRenderData {
+                    header: ResumeHeader {
+                        full_name: "Old".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                parent_id: None,
+                created_at: "1".into(),
+            })
+            .unwrap();
+        repo.save(&ResumeVersion {
+            id: "new".into(),
+            persona_id: "p".into(),
+            label: "new".into(),
+            template: ResumeTemplate::Modern,
+            revision: 0,
+            data: ResumeRenderData {
+                header: ResumeHeader {
+                    full_name: "New".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            parent_id: None,
+            created_at: "2".into(),
+        })
+        .unwrap();
+        drop(c);
+        let exact = serde_json::to_value(export_resume_pdf(Some(
+            json!({"personaId":"p","versionId":first.id}),
+        )))
+        .unwrap();
+        assert_eq!(exact["data"]["versionId"], "old");
+        assert_eq!(exact["data"]["template"], "classic");
+        let latest =
+            serde_json::to_value(export_resume_pdf(Some(json!({"personaId":"p"})))).unwrap();
+        assert_eq!(latest["data"]["versionId"], "new");
+        let cross = serde_json::to_value(export_resume_pdf(Some(
+            json!({"personaId":"q","versionId":"old"}),
+        )))
+        .unwrap();
+        assert_eq!(cross["error"]["code"], "VALIDATION");
+        let missing = serde_json::to_value(export_resume_pdf(Some(
+            json!({"personaId":"p","versionId":"missing"}),
+        )))
+        .unwrap();
+        assert_eq!(missing["error"]["code"], "NOT_FOUND");
+        std::env::remove_var("CAREERCRAFT_DB_PATH")
     }
 }

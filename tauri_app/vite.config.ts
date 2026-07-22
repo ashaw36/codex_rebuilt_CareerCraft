@@ -1,5 +1,10 @@
 import { defineConfig } from "vitest/config";
 
+// A developer and CI worker can run test gates at the same time.  V8 uses a
+// shared `.tmp` directory below reportsDirectory, so give every process an
+// isolated directory instead of allowing one run to delete another run's data.
+const coverageRunDirectory = `coverage/run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
 export default defineConfig({
   clearScreen: false,
   server: { strictPort: true },
@@ -10,8 +15,10 @@ export default defineConfig({
     include: ["tests/frontend/**/*.test.ts"],
     coverage: {
       provider: "v8",
+      reportsDirectory: coverageRunDirectory,
       reporter: ["text", "json-summary"],
-      include: ["src/api/**/*.ts", "src/shared/state/**/*.ts"]
+      exclude: ["src/api/contract-type-gates.ts"],
+      include: ["src/api/**/*.ts", "src/shared/state/**/*.ts", "src/app.ts", "src/features/pages.ts", "src/features/actions/**/*.ts"]
     }
   }
 });

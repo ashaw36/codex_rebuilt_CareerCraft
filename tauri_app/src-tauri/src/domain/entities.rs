@@ -14,8 +14,54 @@ pub struct Experience {
     pub raw_description: String,
     pub structured_achievements: Vec<String>,
     pub skills_demonstrated: Vec<String>,
+    pub industry_tags: Vec<String>,
+    pub education_level: Option<EducationLevel>,
     pub status: ExperienceStatus,
     pub version: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EducationLevel {
+    HighSchool,
+    Associate,
+    Bachelor,
+    Master,
+    Doctorate,
+    Other,
+}
+impl EducationLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::HighSchool => "high_school",
+            Self::Associate => "associate",
+            Self::Bachelor => "bachelor",
+            Self::Master => "master",
+            Self::Doctorate => "doctorate",
+            Self::Other => "other",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "high_school" | "high school" | "高中" => Some(Self::HighSchool),
+            "associate" | "大专" | "专科" => Some(Self::Associate),
+            "bachelor" | "bachelors" | "本科" | "学士" => Some(Self::Bachelor),
+            "master" | "masters" | "硕士" => Some(Self::Master),
+            "doctorate" | "doctoral" | "phd" | "博士" => Some(Self::Doctorate),
+            "other" | "其他" => Some(Self::Other),
+            "none" | "" => None,
+            _ => None,
+        }
+    }
+    pub fn rank(&self) -> u8 {
+        match self {
+            Self::HighSchool => 1,
+            Self::Associate => 2,
+            Self::Bachelor => 3,
+            Self::Master => 4,
+            Self::Doctorate => 5,
+            Self::Other => 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +89,8 @@ pub struct ExperiencePatch {
     pub start_date: Option<Option<String>>,
     pub end_date: Option<Option<String>>,
     pub status: Option<ExperienceStatus>,
+    pub industry_tags: Option<Vec<String>>,
+    pub education_level: Option<Option<EducationLevel>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

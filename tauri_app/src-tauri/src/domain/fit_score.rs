@@ -89,6 +89,8 @@ mod tests {
             raw_description: "使用 Rust 构建服务".into(),
             structured_achievements: vec![],
             skills_demonstrated: vec!["Python".into()],
+            industry_tags: vec![],
+            education_level: None,
             status: ExperienceStatus::Confirmed,
             version: 1,
         }

@@ -67,7 +67,7 @@ pub fn score_match(job: &ParsedJob, candidate: &CandidateEvidence) -> MatchBreak
     let skill_score = skill_ratio * 50.0;
     let experience_score = experience_ratio * 25.0;
     let industry_score = overlap_ratio(&job.industry_terms, &candidate.industry_terms) * 15.0;
-    let education_score = overlap_ratio(&job.education_terms, &candidate.education_terms) * 10.0;
+    let education_score = education_ratio(&job.education_terms, &candidate.education_terms) * 10.0;
     let total = (skill_score + experience_score + industry_score + education_score)
         .round()
         .clamp(0.0, 100.0) as u8;
@@ -79,6 +79,32 @@ pub fn score_match(job: &ParsedJob, candidate: &CandidateEvidence) -> MatchBreak
         total,
         matched_skills,
         missing_skills,
+    }
+}
+fn education_rank(value: &str) -> u8 {
+    match value.trim().to_lowercase().as_str() {
+        "high_school" | "high school" | "高中" => 1,
+        "associate" | "大专" | "专科" => 2,
+        "bachelor" | "本科" | "学士" | "degree" => 3,
+        "master" | "硕士" => 4,
+        "doctorate" | "phd" | "博士" => 5,
+        _ => 0,
+    }
+}
+fn education_ratio(expected: &[String], actual: &[String]) -> f32 {
+    let required = expected
+        .iter()
+        .map(|v| education_rank(v))
+        .max()
+        .unwrap_or(0);
+    if required == 0 {
+        return 1.0;
+    }
+    let candidate = actual.iter().map(|v| education_rank(v)).max().unwrap_or(0);
+    if candidate >= required {
+        1.0
+    } else {
+        0.0
     }
 }
 
@@ -158,6 +184,30 @@ mod tests {
         assert_eq!(result.industry_score, 15.0);
         assert_eq!(result.education_score, 0.0);
         assert_eq!(result.total, 53);
+    }
+    #[test]
+    fn master_meets_bachelor_requirement() {
+        let job = ParsedJob {
+            education_terms: vec!["bachelor".into()],
+            ..Default::default()
+        };
+        let candidate = CandidateEvidence {
+            education_terms: vec!["master".into()],
+            ..Default::default()
+        };
+        assert_eq!(score_match(&job, &candidate).education_score, 10.0)
+    }
+    #[test]
+    fn bachelor_does_not_meet_master_requirement() {
+        let job = ParsedJob {
+            education_terms: vec!["master".into()],
+            ..Default::default()
+        };
+        let candidate = CandidateEvidence {
+            education_terms: vec!["bachelor".into()],
+            ..Default::default()
+        };
+        assert_eq!(score_match(&job, &candidate).education_score, 0.0)
     }
 
     #[test]

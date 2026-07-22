@@ -39,7 +39,100 @@ pub fn update<R: ExperienceRepository>(
     if matches!(patch.title.as_deref(), Some("")) {
         return Err(ApplicationError::Validation("title is required".into()));
     }
+    if let Some(next) = &patch.status {
+        let current = repo
+            .get(id)?
+            .ok_or_else(|| ApplicationError::NotFound("experience".into()))?;
+        validate_status_transition(&current.status, next)?;
+    }
     repo.update(id, expected_version, patch)
+}
+
+/// Explicit lifecycle used by the existing `save_experience` command.
+/// Drafts may be confirmed or discarded; confirmed records may only be archived.
+pub fn validate_status_transition(
+    current: &ExperienceStatus,
+    next: &ExperienceStatus,
+) -> Result<(), ApplicationError> {
+    let valid = current == next
+        || matches!(
+            (current, next),
+            (
+                ExperienceStatus::Draft,
+                ExperienceStatus::Confirmed | ExperienceStatus::Discarded
+            ) | (ExperienceStatus::Confirmed, ExperienceStatus::Archived)
+        );
+    valid.then_some(()).ok_or_else(|| {
+        ApplicationError::Conflict(format!(
+            "invalid experience status transition: {current:?} -> {next:?}"
+        ))
+    })
+}
+
+/// Returns active experiences whose inclusive date ranges overlap `target`.
+/// Missing starts/ends are treated as open ranges so the UI can warn before confirmation.
+pub fn overlapping_ids(target: &Experience, values: &[Experience]) -> Vec<String> {
+    let Some((start, end)) = normalized_range(target) else {
+        return Vec::new();
+    };
+    values
+        .iter()
+        .filter(|other| other.id != target.id && other.user_id == target.user_id)
+        .filter(|other| {
+            !matches!(
+                other.status,
+                ExperienceStatus::Discarded | ExperienceStatus::Archived
+            )
+        })
+        .filter(|other| {
+            normalized_range(other)
+                .is_some_and(|(other_start, other_end)| start <= other_end && other_start <= end)
+        })
+        .map(|other| other.id.clone())
+        .collect()
+}
+
+// ISO calendar dates only. A missing start cannot be placed on a timeline; a
+// missing end means ongoing. Reversed and invalid ranges do not produce warnings.
+fn normalized_range(value: &Experience) -> Option<(i32, i32)> {
+    let start = iso_date_key(value.start_date.as_deref()?)?;
+    let end = match value.end_date.as_deref() {
+        Some(date) => iso_date_key(date)?,
+        None => i32::MAX,
+    };
+    (end >= start).then_some((start, end))
+}
+fn iso_date_key(value: &str) -> Option<i32> {
+    let parts = value.split('-').collect::<Vec<_>>();
+    if !(1..=3).contains(&parts.len()) || parts.iter().any(|v| v.is_empty()) {
+        return None;
+    }
+    let year = parts[0].parse::<i32>().ok()?;
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    let month = match parts.get(1) {
+        Some(v) => v.parse::<u32>().ok()?,
+        None => 1,
+    };
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let day = match parts.get(2) {
+        Some(v) => v.parse::<u32>().ok()?,
+        None => 1,
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+    Some(year * 372 + (month as i32 - 1) * 31 + day as i32 - 1)
 }
 /// AI may update derived fields only; repository SQL cannot touch raw_description.
 pub fn apply_ai_enrichment<R: ExperienceRepository>(
@@ -173,6 +266,8 @@ mod tests {
             raw_description: "raw".into(),
             structured_achievements: vec![],
             skills_demonstrated: vec![],
+            industry_tags: vec![],
+            education_level: None,
             status: ExperienceStatus::Draft,
             version: 1,
         }
@@ -264,5 +359,70 @@ mod tests {
             validate(&value),
             Err(ApplicationError::Validation(_))
         ))
+    }
+    #[test]
+    fn lifecycle_and_overlap_warnings_are_explicit() {
+        let repo = MemoryRepo::default();
+        create(&repo, &experience("draft")).unwrap();
+        assert_eq!(
+            update(
+                &repo,
+                "draft",
+                1,
+                &ExperiencePatch {
+                    status: Some(ExperienceStatus::Confirmed),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .status,
+            ExperienceStatus::Confirmed
+        );
+        assert!(matches!(
+            update(
+                &repo,
+                "draft",
+                2,
+                &ExperiencePatch {
+                    status: Some(ExperienceStatus::Draft),
+                    ..Default::default()
+                }
+            ),
+            Err(ApplicationError::Conflict(_))
+        ));
+        let mut current = experience("current");
+        current.start_date = Some("2024-06".into());
+        current.end_date = None;
+        let mut prior = experience("prior");
+        prior.start_date = Some("2024-01".into());
+        prior.end_date = Some("2024-12".into());
+        let mut old = experience("old");
+        old.start_date = Some("2020-01".into());
+        old.end_date = Some("2021-01".into());
+        assert_eq!(overlapping_ids(&current, &[prior, old]), vec!["prior"]);
+    }
+    #[test]
+    fn overlap_ignores_missing_invalid_and_reversed_ranges() {
+        let mut target = experience("target");
+        target.start_date = Some("2024-02-29".into());
+        target.end_date = None;
+        let mut missing = experience("missing");
+        missing.start_date = None;
+        missing.end_date = Some("2025-01".into());
+        let mut invalid = experience("invalid");
+        invalid.start_date = Some("2024-13-01".into());
+        invalid.end_date = None;
+        let mut reversed = experience("reversed");
+        reversed.start_date = Some("2025-01".into());
+        reversed.end_date = Some("2024-01".into());
+        let mut valid = experience("valid");
+        valid.start_date = Some("2024-03".into());
+        valid.end_date = Some("2024-04".into());
+        assert_eq!(
+            overlapping_ids(&target, &[missing, invalid, reversed, valid]),
+            vec!["valid"]
+        );
+        target.start_date = Some("2023-02-29".into());
+        assert!(overlapping_ids(&target, &[]).is_empty());
     }
 }

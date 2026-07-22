@@ -27,7 +27,8 @@ pub struct GenerationRequest {
     pub max_output_tokens: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamEvent {
     Started {
         provider: String,

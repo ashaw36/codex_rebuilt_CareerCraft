@@ -17,6 +17,7 @@ pub struct TaskEvent {
     pub progress: Option<f32>,
     pub result: Option<serde_json::Value>,
     pub error: Option<ErrorBody>,
+    pub events: Vec<crate::domain::llm::StreamEvent>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -73,6 +74,7 @@ impl TaskRegistry {
             progress: Some(0.0),
             result: None,
             error: None,
+            events: vec![],
         };
         entries.insert(
             id,
@@ -101,6 +103,29 @@ impl TaskRegistry {
             entry.event = event;
             entry.updated_at = Instant::now();
         }
+    }
+    pub fn append_stream_event(
+        &self,
+        id: &str,
+        event: crate::domain::llm::StreamEvent,
+    ) -> Option<TaskEvent> {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = entries.get_mut(id)?;
+        if matches!(
+            entry.event.state,
+            TaskState::Completed | TaskState::Failed | TaskState::Cancelled
+        ) {
+            return Some(entry.event.clone());
+        }
+        entry.event.events.push(event.clone());
+        entry.event.state = TaskState::Progress;
+        entry.event.progress = match event {
+            crate::domain::llm::StreamEvent::Started { .. } => Some(5.0),
+            crate::domain::llm::StreamEvent::Retrying { .. } => Some(5.0),
+            _ => None,
+        };
+        entry.updated_at = Instant::now();
+        Some(entry.event.clone())
     }
     pub fn cancel(&self, id: &str) -> Option<TaskEvent> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
@@ -153,5 +178,47 @@ mod tests {
         r.register("new".into(), "x".into()).unwrap();
         assert!(r.get("old").is_none());
         assert!(r.get("new").is_some());
+    }
+    #[test]
+    fn stream_events_are_queryable_and_indeterminate_progress_is_honest() {
+        let r = TaskRegistry::default();
+        r.register("s".into(), "llm".into()).unwrap();
+        r.append_stream_event(
+            "s",
+            crate::domain::llm::StreamEvent::Started {
+                provider: "p".into(),
+                model: "m".into(),
+                attempt: 1,
+            },
+        );
+        let delta = r
+            .append_stream_event(
+                "s",
+                crate::domain::llm::StreamEvent::Delta { text: "tok".into() },
+            )
+            .unwrap();
+        assert_eq!(delta.state, TaskState::Progress);
+        assert_eq!(delta.progress, None);
+        assert_eq!(r.get("s").unwrap().events.len(), 2);
+        assert_eq!(r.cancel("s").unwrap().state, TaskState::Cancelled)
+    }
+    #[test]
+    fn cancel_is_idempotent_and_late_tokens_cannot_resurrect_terminal_task() {
+        let r = TaskRegistry::default();
+        r.register("race".into(), "llm".into()).unwrap();
+        let first = r.cancel("race").unwrap();
+        let second = r.cancel("race").unwrap();
+        assert_eq!(first.state, TaskState::Cancelled);
+        assert_eq!(second.state, TaskState::Cancelled);
+        let late = r
+            .append_stream_event(
+                "race",
+                crate::domain::llm::StreamEvent::Delta {
+                    text: "late".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(late.state, TaskState::Cancelled);
+        assert!(late.events.is_empty())
     }
 }

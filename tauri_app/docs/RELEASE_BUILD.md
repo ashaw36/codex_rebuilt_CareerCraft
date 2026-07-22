@@ -1,6 +1,6 @@
 # CareerCraft Windows release build
 
-Build date: 2026-07-20. Target: Windows x64, Tauri 2 system WebView2, NSIS current-user installer.
+Build date: 2026-07-22. Target: Windows x64, Tauri 2 system WebView2, NSIS current-user installer.
 
 ## Reproducible build
 
@@ -18,22 +18,21 @@ The dedicated Cargo target directory prevents release linking from blocking the 
 
 | Artifact | Size | SHA-256 |
 |---|---:|---|
-| `release/CareerCraft-Setup-0.1.0-x64.exe` | 3,827,503 bytes (3.65 MiB) | `CD73AD499B95EF178AA82A23EFAF485F7341C876FCDEEFD7B2D18E8A7444EC46` |
+| `release/CareerCraft-Setup-0.1.0-x64.exe` | 4,450,671 bytes (4.24 MiB) | `B14B5CF80DA238E54B39DE695940812761187A4060F8D6EA86D1D7D189A1F627` |
 
 Both artifacts are currently unsigned (`Authenticode: NotSigned`). Public distribution requires an Authenticode certificate and CI signing step; signing will change the hashes above.
 
 ## Gates completed
 
-- `cargo test --all-targets --offline`: 105/105 passed.
-- `cargo llvm-cov --lib --summary-only`: 86.73% line coverage.
+- `cargo test --all-features --offline`: 169/169 passed.
 - `cargo check --features desktop --offline`: passed.
-- Frontend: 39/39 tests passed; 100% statement/line and 88.75% branch coverage.
+- Frontend: 23 files/113 tests passed; 100% statement/line coverage across the configured API, state, App, pages, and actions scope.
 - `npm.cmd run build`: TypeScript and Vite production build passed twice.
-- `npx.cmd tauri build --features desktop`: application and NSIS bundle passed.
+- `npm.cmd run desktop:build`: application and NSIS bundle passed.
 - Windows resource manifest contains `Microsoft.Windows.Common-Controls` `6.0.0.0`; this prevents the `TaskDialogIndirect` loader error.
-- Silent NSIS install, uninstall, and reinstall returned exit code 0.
+- Silent NSIS install and uninstall returned exit code 0 on the local Windows host.
 - Uninstall preserved `%USERPROFILE%\.careercraft\career.db` byte-for-byte.
-- Installed application opened a responsive `CareerCraft` window with a nonzero native window handle.
+- Installed application opened a responsive `CareerCraft` window with a nonzero native window handle; this is a launch smoke, not selector-ready WebView E2E evidence.
 - Existing 9-table database migrated to schema 1–4; integrity `ok`, FK errors `0`, and the pre-migration backup was created.
 
 ## Cold-start and health smoke

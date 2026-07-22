@@ -1,11 +1,46 @@
 //! Resume aggregation/versioning and confirmed conversational tuning use cases.
 //! Requirement mapping: CC-FR-006, CC-FR-007, CC-FR-018.
 
+use crate::domain::entities::{Experience, ExperienceType, RoleExperienceWeight};
 use crate::domain::resume::{
     diff, ResumeDiff, ResumeEdit, ResumeError, ResumeRenderData, ResumeTemplate, ResumeVersion,
 };
 
 pub const MAX_VERSIONS_PER_PERSONA: usize = 5;
+
+/// Selects persona-relevant work deterministically. Manual overrides are already
+/// represented by the effective repository score passed in `weights`.
+pub fn select_work_experiences(
+    values: &[Experience],
+    weights: &[RoleExperienceWeight],
+    max_experiences: usize,
+) -> Vec<Experience> {
+    let score = |id: &str| {
+        weights
+            .iter()
+            .find(|w| w.experience_id == id)
+            .map(|w| w.relevance_score)
+            .unwrap_or(0.0)
+    };
+    let has_positive = values
+        .iter()
+        .filter(|e| matches!(e.kind, ExperienceType::Work | ExperienceType::Project))
+        .any(|e| score(&e.id) > 0.0);
+    let mut selected = values
+        .iter()
+        .filter(|e| matches!(e.kind, ExperienceType::Work | ExperienceType::Project))
+        .filter(|e| !has_positive || score(&e.id) > 0.0)
+        .cloned()
+        .collect::<Vec<_>>();
+    selected.sort_by(|a, b| {
+        score(&b.id)
+            .total_cmp(&score(&a.id))
+            .then_with(|| b.start_date.cmp(&a.start_date))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    selected.truncate(max_experiences);
+    selected
+}
 
 pub trait ResumeRepository {
     fn list(&self, persona_id: &str) -> Result<Vec<ResumeVersion>, ResumeError>;
@@ -274,5 +309,103 @@ mod tests {
             choose_template("unknown"),
             Err(ResumeError::Validation(_))
         ));
+    }
+    #[test]
+    fn fit_selection_honors_override_score_limit_and_stable_ties() {
+        let a = crate::domain::entities::Experience {
+            id: "a".into(),
+            user_id: "u".into(),
+            kind: ExperienceType::Work,
+            title: "A".into(),
+            organization: None,
+            start_date: Some("2023-01".into()),
+            end_date: None,
+            raw_description: String::new(),
+            structured_achievements: vec![],
+            skills_demonstrated: vec![],
+            industry_tags: vec![],
+            education_level: None,
+            status: crate::domain::entities::ExperienceStatus::Confirmed,
+            version: 1,
+        };
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.start_date = Some("2024-01".into());
+        let mut c = a.clone();
+        c.id = "c".into();
+        let weights = vec![
+            RoleExperienceWeight {
+                id: "wa".into(),
+                persona_id: "p".into(),
+                experience_id: "a".into(),
+                relevance_score: 0.9,
+                reframed_summary: None,
+                highlighted_skills: vec![],
+                user_overridden: true,
+            },
+            RoleExperienceWeight {
+                id: "wb".into(),
+                persona_id: "p".into(),
+                experience_id: "b".into(),
+                relevance_score: 0.8,
+                reframed_summary: None,
+                highlighted_skills: vec![],
+                user_overridden: false,
+            },
+            RoleExperienceWeight {
+                id: "wc".into(),
+                persona_id: "p".into(),
+                experience_id: "c".into(),
+                relevance_score: 0.0,
+                reframed_summary: None,
+                highlighted_skills: vec![],
+                user_overridden: false,
+            },
+        ];
+        assert_eq!(
+            select_work_experiences(&[a, b, c], &weights, 2)
+                .into_iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        )
+    }
+    #[test]
+    fn education_positive_score_does_not_filter_zero_score_work() {
+        let work = crate::domain::entities::Experience {
+            id: "work".into(),
+            user_id: "u".into(),
+            kind: ExperienceType::Work,
+            title: "Work".into(),
+            organization: None,
+            start_date: Some("2024-01".into()),
+            end_date: None,
+            raw_description: String::new(),
+            structured_achievements: vec![],
+            skills_demonstrated: vec![],
+            industry_tags: vec![],
+            education_level: None,
+            status: crate::domain::entities::ExperienceStatus::Confirmed,
+            version: 1,
+        };
+        let mut education = work.clone();
+        education.id = "education".into();
+        education.kind = ExperienceType::Education;
+        let weights = vec![RoleExperienceWeight {
+            id: "we".into(),
+            persona_id: "p".into(),
+            experience_id: "education".into(),
+            relevance_score: 1.0,
+            reframed_summary: None,
+            highlighted_skills: vec![],
+            user_overridden: false,
+        }];
+        assert_eq!(
+            select_work_experiences(&[work, education], &weights, 5)
+                .into_iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            vec!["work"]
+        )
     }
 }

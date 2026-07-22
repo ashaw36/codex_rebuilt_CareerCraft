@@ -1,38 +1,58 @@
 # CareerCraft Tauri 重构状态
 
-## 当前门禁
+更新时间：2026-07-22。
 
-- [x] BMAD/代码/测试审计
-- [x] 需求追踪矩阵冻结
-- [x] 开发任务清单冻结
-- [x] 测试与发布门禁冻结
-- [x] ADR-001 批准
-- [x] WP0 行为冻结资产完成
-- [x] WP1 Tauri/typed bridge 与 53 命令契约完成
-- [x] WP2 旧 9 表黄金库迁移、备份恢复 PoC 通过
-- [x] 八页面与真实后台任务纵切通过
-- [x] 中文 PDF、Markdown、DOCX/PDF 导入 PoC 通过
-- [x] 全功能迁移完成（不含下方公网发布外部门槛）
-- [x] 独立架构、代码与安全复审通过
-- [x] 功能、覆盖率、NSIS 安装/卸载/重装验收通过
-- [ ] Authenticode、签名 Updater 与回滚
-- [ ] 干净 Windows 10/11、WebView2 缺失/损坏、SmartScreen/Defender 实机矩阵
-- [ ] 交互式桌面会话中的窗口可见性与冷启动 p50/p95（当前自动工具运行于非交互提升会话）
+## 当前判定
 
-## 代理所有权
+- 内部实现：冻结的核心功能已基本完成，当前自动化基线为 Rust 169、frontend 23 files/113 tests、security 12/12，生产 build/isolation 通过。
+- 内部 Preview：**Go**。W9 经历历史/portable backup 修复已通过全量门禁和独立架构复审。
+- 公开发布：**No-Go**。W6 真实桌面 E2E、W7 桌面性能、W8 签名更新/回滚和 Win10/11 VM 矩阵尚未完成。
 
-| 工作流 | 所有者 | 文件范围 | 状态 |
-|---|---|---|---|
-| 平台与数据库 | platform_db_dev / architect_review | `src-tauri` 平台/infra/interface/Cargo | 已完成并复审 |
-| 行为契约与领域 | domain_contract_dev | `contracts`, `fixtures`, domain/application | 已完成并复审 |
-| 前端 | frontend_dev | Vite 配置、`src`, frontend tests | 已完成并复审 |
-| 安全与发布 | exe_architecture_reassessment / resume_docs_dev | 安全边界、文档、NSIS | 代码门禁完成；签名/VM 待外部条件 |
-| 总体架构与合并 | 主代理 | docs、共享 schema、接线、门禁 | 已完成内部 Preview 验收 |
+## 已完成并有自动化证据
 
-## 变更规则
+- Tauri/Rust 本地架构、SQLite migration/WAL/失败恢复、63 command 契约。
+- 经历、角色、Fit、五模板简历、调优/版本、JD/匹配/重述、技能/学习/What-if、岗位审计。
+- LLM Provider 路由、retry/fallback、token 事件、取消、7 日缓存和安全错误分类。
+- 结构化行业/学历、经历 revision、portable backup 基线、Updater adapter/recovery 基线。
+- API Key 不回显、SSRF/URL 防护、CSP/capability/command 白名单、生产 WDIO 隔离。
+- W7 后端固定输入性能与强杀恢复 7/7。
 
-1. 需求 ID 不得删除，只能补充来源或验收测试。
-2. 数据 schema、command contract、Cargo 根配置由主代理合并。
-3. 代理不得修改所有权以外的共享文件。
-4. 每个工作包必须附测试；无测试视为未完成。
-5. PoC 未过 Go/No-Go 门槛前，不删除旧 Python 基线。
+## 尚未准出
+
+### W6 真实桌面
+
+12 条旅程脚本已存在，但没有真实通过证据。外置 `tauri-driver` 在当前 WebView2 150 无法建立 session；嵌入式 WDIO 建立 session/window 后首次 DOM/execute 超时。jsdom/mock 不得替代此门禁。
+
+### W7 桌面性能
+
+后端门禁已通过。真实冷启动 P50/P95 和完整 CareerCraft/WebView2 进程树内存必须使用 W6 的 selector-ready 样本；当前被 W6 阻塞。
+
+### W8 公开发布
+
+仍缺自有 HTTPS updater endpoint、Minisign 私钥托管、可信 Authenticode/时间戳、独立验证的上一已签名包、真实失败回滚和干净 Win10/11 普通用户 VM 矩阵。SmartScreen、Defender、中文路径、离线及 WebView2 异常也未完成。
+
+## 最新门禁表
+
+| 门禁 | 状态 |
+|---|---|
+| Rust all-features | 169 passed |
+| Frontend | 23 files、113 tests passed |
+| Security gate | 12/12 |
+| TypeScript/Vite build | 通过 |
+| Production WDIO/devtools isolation | 通过 |
+| W7 backend | 7/7 |
+| W9 独立复审 | Go |
+| W6 real desktop | 阻塞/未通过 |
+| W7 desktop startup/memory | 被 W6 阻塞 |
+| Signed updater + rollback | 未完成 |
+| Win10/11 VM release matrix | 未完成 |
+
+## 安全披露
+
+API Key 设计为仅存 Windows Credential Manager。业务 SQLite 与 portable backup 当前不加密；SHA-256 仅用于完整性校验，不证明数据包来源。真实 Credential Manager 行为仍需 W6/VM 证据。
+
+## 明确延期
+
+Gap 雷达图已被 matched/missing 技能详情取代。主题/字体颜色/自定义模板、面试与薪资、社区与模板市场不属于当前冻结准出范围。
+
+详细逐条证据见 `docs/REQUIREMENTS_TRACEABILITY.md`；剩余门禁见 `docs/REMAINING_WORK.md`。

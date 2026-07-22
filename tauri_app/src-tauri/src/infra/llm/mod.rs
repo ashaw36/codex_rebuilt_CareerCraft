@@ -105,6 +105,13 @@ pub struct OpenAiCompatibleProvider {
 }
 impl OpenAiCompatibleProvider {
     pub fn new(config: ProviderConfig, api_key: String) -> Result<Self, LlmError> {
+        Self::with_timeout(config, api_key, std::time::Duration::from_secs(30))
+    }
+    fn with_timeout(
+        config: ProviderConfig,
+        api_key: String,
+        timeout: std::time::Duration,
+    ) -> Result<Self, LlmError> {
         let (host, resolved) =
             resolve_endpoint(&config.provider, &config.base_url).map_err(|e| LlmError {
                 kind: LlmErrorKind::InvalidRequest,
@@ -114,7 +121,7 @@ impl OpenAiCompatibleProvider {
         let client = reqwest::blocking::Client::builder()
             .resolve(&host, resolved)
             .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| safe_error(LlmErrorKind::Provider, "failed to initialize HTTP client"))?;
@@ -160,6 +167,14 @@ fn safe_error(kind: LlmErrorKind, message: &str) -> LlmError {
         message: message.into(),
     }
 }
+fn http_error_kind(status: u16) -> LlmErrorKind {
+    match status {
+        401 | 403 => LlmErrorKind::Authentication,
+        429 => LlmErrorKind::RateLimited,
+        500..=599 => LlmErrorKind::Transport,
+        _ => LlmErrorKind::Provider,
+    }
+}
 impl LlmProvider for OpenAiCompatibleProvider {
     fn name(&self) -> &str {
         &self.config.provider
@@ -179,11 +194,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
         let status = response.status();
         if !status.is_success() {
             return Err(safe_error(
-                if status.as_u16() == 429 || status.is_server_error() {
-                    LlmErrorKind::RateLimited
-                } else {
-                    LlmErrorKind::Authentication
-                },
+                http_error_kind(status.as_u16()),
                 if status.as_u16() == 401 || status.as_u16() == 403 {
                     "provider authentication failed"
                 } else {
@@ -193,6 +204,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
         }
         use std::io::{BufRead, BufReader};
         let mut text = String::new();
+        let mut terminated = false;
         for line in BufReader::new(response).lines() {
             if cancel.is_cancelled() {
                 return Err(safe_error(LlmErrorKind::Cancelled, "request cancelled"));
@@ -203,6 +215,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 continue;
             };
             if data == "[DONE]" {
+                terminated = true;
                 break;
             }
             let value: serde_json::Value = serde_json::from_str(data).map_err(|_| {
@@ -215,6 +228,19 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 text.push_str(delta);
                 sink.emit(StreamEvent::Delta { text: delta.into() });
             }
+            if value
+                .pointer("/choices/0/finish_reason")
+                .is_some_and(|v| !v.is_null())
+            {
+                terminated = true;
+                break;
+            }
+        }
+        if !terminated {
+            return Err(safe_error(
+                LlmErrorKind::Provider,
+                "provider stream truncated before terminal event",
+            ));
         }
         if text.is_empty() {
             Err(safe_error(
@@ -266,6 +292,27 @@ mod tests {
         assert!(other.is_cancelled());
     }
     #[test]
+    fn classifies_401_429_and_5xx_for_retry_policy() {
+        assert_eq!(http_error_kind(401), LlmErrorKind::Authentication);
+        assert_eq!(http_error_kind(429), LlmErrorKind::RateLimited);
+        assert_eq!(http_error_kind(500), LlmErrorKind::Transport);
+        assert!(!LlmError {
+            kind: http_error_kind(401),
+            message: String::new()
+        }
+        .retryable());
+        assert!(LlmError {
+            kind: http_error_kind(429),
+            message: String::new()
+        }
+        .retryable());
+        assert!(LlmError {
+            kind: http_error_kind(503),
+            message: String::new()
+        }
+        .retryable())
+    }
+    #[test]
     fn openai_provider_streams_from_local_mock_and_redacts_key() {
         use std::{
             io::{Read, Write},
@@ -311,5 +358,122 @@ mod tests {
             )
         );
         assert!(!debug.contains("test-secret"));
+    }
+    fn request() -> GenerationRequest {
+        GenerationRequest {
+            messages: vec![crate::domain::llm::LlmMessage {
+                role: crate::domain::llm::LlmRole::User,
+                content: "x".into(),
+            }],
+            preferred: None,
+            temperature: 0.0,
+            max_output_tokens: 10,
+        }
+    }
+    fn local_provider(addr: SocketAddr, timeout: std::time::Duration) -> OpenAiCompatibleProvider {
+        OpenAiCompatibleProvider::with_timeout(
+            ProviderConfig {
+                provider: "local".into(),
+                base_url: format!("http://{addr}"),
+                default_model: "m".into(),
+                credential_target: "mock".into(),
+                enabled: true,
+            },
+            "secret".into(),
+            timeout,
+        )
+        .unwrap()
+    }
+    struct Never;
+    impl Cancellation for Never {
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+    struct Noop;
+    impl EventSink for Noop {
+        fn emit(&mut self, _: StreamEvent) {}
+    }
+    #[test]
+    fn real_transport_timeout_invalid_sse_and_truncated_stream_are_explicit() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+            time::Duration,
+        };
+        fn run(body: &'static str, declared: usize) -> LlmError {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 4096];
+                let _ = socket.read(&mut req_buf);
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n{body}").unwrap();
+            });
+            let error = local_provider(addr, Duration::from_secs(2))
+                .generate("m", &request(), &Never, &mut Noop)
+                .unwrap_err();
+            server.join().unwrap();
+            error
+        }
+        let invalid = run("data: {bad-json}\n\n", 18);
+        assert_eq!(invalid.kind, LlmErrorKind::Provider);
+        assert!(invalid.message.contains("invalid SSE JSON"));
+        let partial = "data: {\"choices\":[{\"delta\":{";
+        let truncated = run(partial, partial.len() + 100);
+        assert_eq!(truncated.kind, LlmErrorKind::Provider);
+        assert!(
+            truncated.message.contains("interrupted") || truncated.message.contains("invalid SSE")
+        );
+        let legal_delta = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+        let eof = run(legal_delta, legal_delta.len());
+        assert_eq!(eof.kind, LlmErrorKind::Provider);
+        assert!(eof.message.contains("truncated"));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            thread::sleep(Duration::from_millis(250));
+        });
+        let timeout = local_provider(addr, Duration::from_millis(40))
+            .generate("m", &request(), &Never, &mut Noop)
+            .unwrap_err();
+        assert_eq!(timeout.kind, LlmErrorKind::Timeout);
+        server.join().unwrap();
+    }
+    #[test]
+    fn cancellation_after_first_real_token_discards_partial_result() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+            time::Duration,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let body="data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"second\"}}]}\n\ndata: [DONE]\n\n";
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        });
+        let token = CancellationToken::default();
+        struct CancelOnDelta(CancellationToken);
+        impl EventSink for CancelOnDelta {
+            fn emit(&mut self, event: StreamEvent) {
+                if matches!(event, StreamEvent::Delta { .. }) {
+                    self.0.cancel()
+                }
+            }
+        }
+        let error = local_provider(addr, Duration::from_secs(2))
+            .generate("m", &request(), &token, &mut CancelOnDelta(token.clone()))
+            .unwrap_err();
+        assert_eq!(error.kind, LlmErrorKind::Cancelled);
+        server.join().unwrap();
     }
 }

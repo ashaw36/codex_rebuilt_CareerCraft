@@ -8,10 +8,16 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run --coverage",
     "tauri": "tauri",
-    "desktop:build": "npm run build && tauri build --features desktop"
+    "desktop:build": "npm run build && tauri build --features desktop",
+    "desktop:build:e2e": "tsc --noEmit && vite build --mode e2e && tauri build --debug --features wdio --no-bundle --config src-tauri/tauri.wdio.conf.json",
+    "test:desktop:e2e": "node scripts/embedded-smoke.mjs",
+    "verify:production-isolation": "powershell -ExecutionPolicy Bypass -File scripts/verify_production_isolation.ps1",
+    "audit:ci": "npm audit --audit-level=high",
+    "coverage:aggregate": "node scripts/coverage-aggregate.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.8.0"
+    "@tauri-apps/api": "^2.8.0",
+    "@tauri-apps/plugin-dialog": "^2.7.2"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.8.0",

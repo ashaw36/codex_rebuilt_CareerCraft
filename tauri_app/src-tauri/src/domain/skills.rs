@@ -54,11 +54,31 @@ impl Skill {
         if self.prerequisites.iter().any(|v| v == &self.id) {
             return Err(SkillError::DependencyCycle);
         }
-        if self
-            .resources
+        let self_keys = [
+            self.id.trim().to_lowercase(),
+            self.name.trim().to_lowercase(),
+        ];
+        let aliases = self
+            .aliases
             .iter()
-            .any(|v| !(v.url.starts_with("https://") || v.url.starts_with("http://")))
+            .map(|a| a.trim().to_lowercase())
+            .collect::<BTreeSet<_>>();
+        if aliases.len() != self.aliases.len()
+            || aliases
+                .iter()
+                .any(|a| a.is_empty() || self_keys.contains(a))
         {
+            return Err(SkillError::Invalid(
+                "aliases must be normalized, unique, and not self-referential".into(),
+            ));
+        }
+        if self.resources.iter().any(|v| {
+            v.title.trim().is_empty()
+                || v.source.trim().is_empty()
+                || reqwest::Url::parse(&v.url).ok().is_none_or(|u| {
+                    !matches!(u.scheme(), "http" | "https") || u.host_str().is_none()
+                })
+        }) {
             return Err(SkillError::Invalid("resource URL must use HTTP(S)".into()));
         }
         Ok(())

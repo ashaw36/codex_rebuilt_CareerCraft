@@ -1,8 +1,12 @@
 node_modules/
 dist/
 coverage/
+artifacts/
+release/careercraft-desktop.exe
+.tools/
+logs/
+target/
 src-tauri/target/
 src-tauri/target-*/
 startup-*.log
 *.manifest
-
