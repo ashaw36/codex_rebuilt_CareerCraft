@@ -4,8 +4,8 @@
 
 ## 当前已验证基线
 
-- Rust/Tauri：`cargo test --all-features --offline`，169 passed，0 failed。
-- 前端：23 files、113 tests，0 failed；生产构建通过。
+- Rust/Tauri：`cargo test --all-features --offline`，171 passed，0 failed。
+- 前端：23 files、114 tests，0 failed；生产构建通过。
 - 安全静态门禁：`scripts/w8-security-gate.mjs`，12/12。
 - 生产隔离：release 不包含 WDIO capability/plugin/devtools；隔离脚本通过。
 - W7 后端性能与强杀恢复：7/7；不能替代真实桌面性能。
@@ -53,6 +53,6 @@
 
 ## 准出规则
 
-内部 Preview 要求：169 Rust、113 frontend、security 12/12、build/isolation 全绿，W9 独立复审 Go；当前已满足。
+内部 Preview 要求：171 Rust、114 frontend、security 12/12、build/isolation 全绿，W9 独立复审 Go；当前已满足。
 
 公开发布额外要求：W6 12/12 真实桌面旅程、W7 桌面性能、W8 签名更新/回滚、Win10/11 VM 矩阵和系统级安全/文件签核全部通过。在此之前公开发布结论固定为 **No-Go**。

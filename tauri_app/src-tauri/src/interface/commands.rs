@@ -1257,6 +1257,14 @@ pub fn collect_job_url(payload: Option<Value>) -> Envelope<Value> {
         return Envelope::ok(json!({"manualFallbackRequired":true,"reason":"UnsafeOrInvalidUrl"}));
     }
     let open_token = issue_open_token(url);
+    if crate::infra::skills::is_builtin_resource_url(url) {
+        return Envelope::ok(json!({
+            "manualFallbackRequired": false,
+            "finalUrl": url,
+            "openToken": open_token,
+            "trustedLearningResource": true
+        }));
+    }
     match crate::infra::http::collect(url) {
         crate::infra::http::CollectionOutcome::Collected { final_url, text } => Envelope::ok(
             json!({"manualFallbackRequired":false,"finalUrl":final_url,"text":text,"openToken":open_token}),
@@ -2136,6 +2144,17 @@ pub(crate) mod tests {
             "https://jobs.example/role"
         );
         assert!(consume_open_token(&token).is_err());
+    }
+    #[test]
+    fn bundled_learning_resource_gets_open_token_without_page_collection() {
+        let url = "https://www.nngroup.com/articles/user-research-methods/";
+        let response = value(collect_job_url(Some(json!({"url": url}))));
+        assert_eq!(response["success"], true);
+        assert_eq!(response["data"]["trustedLearningResource"], true);
+        assert_eq!(response["data"]["manualFallbackRequired"], false);
+        assert!(response["data"].get("text").is_none());
+        let token = response["data"]["openToken"].as_str().unwrap();
+        assert_eq!(consume_open_token(token).unwrap(), url);
     }
     #[test]
     fn local_commands_cover_success_validation_and_domain_error() {

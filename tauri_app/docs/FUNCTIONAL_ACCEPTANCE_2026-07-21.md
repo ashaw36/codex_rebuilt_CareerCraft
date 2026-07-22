@@ -12,8 +12,8 @@
 
 | 门禁 | 最新结果 | 证据范围 |
 |---|---:|---|
-| Rust/Tauri 全特性 | 169 passed | `src-tauri/src` 单元/集成测试 |
-| 前端 | 23 files、113 tests | `tests/frontend`，jsdom/fixture/mock |
+| Rust/Tauri 全特性 | 171 passed | `src-tauri/src` 单元/集成测试 |
+| 前端 | 23 files、114 tests | `tests/frontend`，jsdom/fixture/mock |
 | 前端生产构建 | 通过 | TypeScript + Vite |
 | 安全静态门禁 | 12/12 | `scripts/w8-security-gate.mjs` |
 | 生产隔离 | 通过 | release 无 WDIO capability/plugin/devtools |

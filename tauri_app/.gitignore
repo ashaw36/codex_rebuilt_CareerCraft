@@ -3,6 +3,7 @@ dist/
 coverage/
 artifacts/
 release/careercraft-desktop.exe
+release/CareerCraft/
 .tools/
 logs/
 target/

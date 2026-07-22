@@ -19,8 +19,8 @@
 | CC-FR-011 | commands、migration 7 | `migration7_backfills_once_survives_restart_and_cascades_with_match`；`w5-migration8.test.ts` | Rust 169；frontend 113 | 已证实 |
 | CC-FR-012 | reframe actions/commands | reframe edit/reset/regenerate Rust tests；`action-security.test.ts`、journey tests | Rust 169；frontend 113 | 已证实 |
 | CC-FR-013 | `domain/skills.rs`、skills UI | `gaps_are_rows_sorted_by_gap_not_radar_dimensions` | Rust 169；产品决策 | 已取代：不做雷达图 |
-| CC-FR-014 | `domain/skills.rs`、`infra/skills`、`application/skills.rs` | `frozen_catalog_has_exactly_51_valid_nodes`；`custom_skill_crud_and_duplicate_rules`；`w4-skills-learning-jobs.test.ts` | Rust 169；frontend 113 | 已证实 |
-| CC-FR-015 | `infra/skills`、learning commands | `resource_urls_are_normalized_and_deduplicated`；learning persistence tests；`w4-skills-learning-jobs.test.ts` | Rust 169；frontend 113 | 已证实 |
+| CC-FR-014 | `domain/skills.rs`、`infra/skills`、`application/skills.rs` | `frozen_catalog_has_exactly_51_valid_nodes`；`trusted_resource_lookup_accepts_only_bundled_https_urls`；`custom_skill_crud_and_duplicate_rules`；`w4-skills-learning-jobs.test.ts` | Rust 171；frontend 114 | 已证实；图谱详情支持复制/受控打开 |
+| CC-FR-015 | `infra/skills`、learning commands | `resource_urls_are_normalized_and_deduplicated`；`bundled_learning_resource_gets_open_token_without_page_collection`；learning persistence tests；`w4-skills-learning-jobs.test.ts` | Rust 171；frontend 114 | 已证实；路径支持复制/受控打开 |
 | CC-FR-016 | `domain/skills_learning.rs`、migration 8 | `completion_updates_progress_and_path`；`conversion_is_explicit_and_once_only`；`migration8_preserves_conversion_as_snapshot` | Rust 169 | 已证实 |
 | CC-FR-017 | `domain/skills.rs`、skills-learning actions | `what_if_does_not_mutate_and_reports_delta`；前端 stale-response/race tests | Rust 169；frontend 113 | 已证实 |
 | CC-FR-018 | `application/resumes.rs`、resume version repository | `rejects_sixth_version_for_same_persona`；`compare_restore_and_missing_paths`；`survives_restart`；`keeps_five` | Rust 169 | 已证实 |
@@ -56,7 +56,7 @@
 
 ## 机器可核验规则
 
-1. 自动化基线：Rust 169、frontend 23 files/113、security 12/12、build 和 production isolation 全绿。
+1. 自动化基线：Rust 171、frontend 23 files/114、security 12/12、build 和 production isolation 全绿。
 2. 每次准出记录必须包含提交 SHA、UTC 时间、Windows/WebView2 版本、命令、退出码和报告路径。
 3. W6 仅以真实进程的 JUnit/日志/截图及 selector-ready 证据为通过；jsdom/mock 不计入 12 条桌面旅程。
 4. W7 桌面性能必须消费同一二进制的 W6 selector-ready 数据。

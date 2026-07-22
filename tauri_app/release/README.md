@@ -1,7 +1,7 @@
 # CareerCraft 0.1.0 internal preview
 
 - Installer: `CareerCraft-Setup-0.1.0-x64.exe`
-- SHA-256: `B14B5CF80DA238E54B39DE695940812761187A4060F8D6EA86D1D7D189A1F627`
+- SHA-256: `B4710E5CB12071FFE3D8960296FF8AC8157FA83C6EE707089D33118097A7C18F`
 - Install mode: current Windows user; no Python runtime required.
 - User data: `%USERPROFILE%\.careercraft`; uninstall preserves this directory.
 

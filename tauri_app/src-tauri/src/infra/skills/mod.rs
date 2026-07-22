@@ -87,6 +87,26 @@ pub fn builtin_skills() -> Result<Vec<Skill>, SkillError> {
     Ok(values)
 }
 
+/// Returns true only when the normalized URL belongs to the bundled learning catalog.
+/// This keeps resource opening independent from the job-page collector while preserving
+/// the single-use external-open token boundary.
+pub fn is_builtin_resource_url(candidate: &str) -> bool {
+    let Ok(mut url) = reqwest::Url::parse(candidate.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return false;
+    }
+    url.set_fragment(None);
+    let normalized = url.to_string().trim_end_matches('/').to_owned();
+    builtin_skills().is_ok_and(|skills| {
+        skills
+            .iter()
+            .flat_map(|skill| &skill.resources)
+            .any(|resource| resource.url == normalized)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +145,18 @@ mod tests {
         assert_eq!(values.len(), 1);
         assert_eq!(values[0].url, "https://example.com/docs");
         assert_eq!(values[0].kind, "doc")
+    }
+    #[test]
+    fn trusted_resource_lookup_accepts_only_bundled_https_urls() {
+        assert!(is_builtin_resource_url(
+            "https://www.nngroup.com/articles/user-research-methods/#section"
+        ));
+        assert!(!is_builtin_resource_url(
+            "https://example.com/not-in-catalog"
+        ));
+        assert!(!is_builtin_resource_url(
+            "http://www.nngroup.com/articles/user-research-methods/"
+        ));
+        assert!(!is_builtin_resource_url("javascript:alert(1)"));
     }
 }

@@ -18,7 +18,7 @@ The dedicated Cargo target directory prevents release linking from blocking the 
 
 | Artifact | Size | SHA-256 |
 |---|---:|---|
-| `release/CareerCraft-Setup-0.1.0-x64.exe` | 4,450,671 bytes (4.24 MiB) | `B14B5CF80DA238E54B39DE695940812761187A4060F8D6EA86D1D7D189A1F627` |
+| `release/CareerCraft-Setup-0.1.0-x64.exe` | 4,447,595 bytes (4.24 MiB) | `B4710E5CB12071FFE3D8960296FF8AC8157FA83C6EE707089D33118097A7C18F` |
 
 Both artifacts are currently unsigned (`Authenticode: NotSigned`). Public distribution requires an Authenticode certificate and CI signing step; signing will change the hashes above.
 

@@ -4,7 +4,7 @@
 
 ## 当前判定
 
-- 内部实现：冻结的核心功能已基本完成，当前自动化基线为 Rust 169、frontend 23 files/113 tests、security 12/12，生产 build/isolation 通过。
+- 内部实现：冻结的核心功能已基本完成，当前自动化基线为 Rust 171、frontend 23 files/114 tests、security 12/12，生产 build/isolation 通过。
 - 内部 Preview：**Go**。W9 经历历史/portable backup 修复已通过全量门禁和独立架构复审。
 - 公开发布：**No-Go**。W6 真实桌面 E2E、W7 桌面性能、W8 签名更新/回滚和 Win10/11 VM 矩阵尚未完成。
 
@@ -35,8 +35,8 @@
 
 | 门禁 | 状态 |
 |---|---|
-| Rust all-features | 169 passed |
-| Frontend | 23 files、113 tests passed |
+| Rust all-features | 171 passed |
+| Frontend | 23 files、114 tests passed |
 | Security gate | 12/12 |
 | TypeScript/Vite build | 通过 |
 | Production WDIO/devtools isolation | 通过 |
