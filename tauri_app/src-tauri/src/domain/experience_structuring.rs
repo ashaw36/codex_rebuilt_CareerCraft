@@ -3,6 +3,8 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StructuredExperienceDraft {
+    /// v3 contract field name is `type` (not `experienceType`).
+    #[serde(rename = "type")]
     pub experience_type: String,
     pub title: String,
     pub organization: Option<String>,

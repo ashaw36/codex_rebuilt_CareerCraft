@@ -42,6 +42,25 @@ pub fn select_work_experiences(
     selected
 }
 
+/// Higher weight → more achievement bullets kept on the rendered resume.
+pub fn allocate_achievements_by_weight(achievements: &[String], score: f64) -> Vec<String> {
+    if achievements.is_empty() || !score.is_finite() || score <= 0.0 {
+        return Vec::new();
+    }
+    let n = achievements.len();
+    let target = if score >= 0.75 {
+        n
+    } else if score >= 0.5 {
+        // Keep about two-thirds, but never ask for more than available.
+        (n * 2).div_ceil(3).max(1)
+    } else if score >= 0.25 {
+        n.div_ceil(2).max(1)
+    } else {
+        1
+    };
+    achievements.iter().take(target.min(n)).cloned().collect()
+}
+
 pub trait ResumeRepository {
     fn list(&self, persona_id: &str) -> Result<Vec<ResumeVersion>, ResumeError>;
     fn get(&self, id: &str) -> Result<Option<ResumeVersion>, ResumeError>;
@@ -407,5 +426,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["work"]
         )
+    }
+
+    #[test]
+    fn allocate_achievements_scales_with_weight() {
+        let items = vec![
+            "a".into(),
+            "b".into(),
+            "c".into(),
+            "d".into(),
+        ];
+        assert_eq!(allocate_achievements_by_weight(&items, 0.9).len(), 4);
+        assert_eq!(allocate_achievements_by_weight(&items, 0.6).len(), 3);
+        assert_eq!(allocate_achievements_by_weight(&items, 0.3).len(), 2);
+        assert_eq!(allocate_achievements_by_weight(&items, 0.1), vec!["a".to_string()]);
+        assert!(allocate_achievements_by_weight(&items, 0.0).is_empty());
+        // Single bullet must never panic (previously clamp(2,1) crashed generate).
+        assert_eq!(
+            allocate_achievements_by_weight(&["only".into()], 0.6),
+            vec!["only".to_string()]
+        );
     }
 }

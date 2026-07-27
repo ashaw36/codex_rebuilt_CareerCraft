@@ -1,8 +1,8 @@
 {
   "contractVersion": "3.0.0",
   "extends": "../v2/commands.json",
-  "topLevelCommandsAdded": [["previewResume", ["personaId", "template"], "CC-FR-006", "RES-PREVIEW-001"],["getJobStatusEvents",["matchId"],"CC-FR-011","JOB-AUDIT-001"],["checkUpdate",[],"CC-FR-024","UPD-001"],["downloadUpdate",[],"CC-FR-024","UPD-002"],["installUpdate",[],"CC-FR-024","UPD-003"],["getExperienceRevisions",["experienceId"],"CC-FR-001","EXP-AUDIT-001"],["restoreExperienceRevision",["experienceId","revision","expectedVersion"],"CC-FR-001","EXP-AUDIT-002"],["exportPortableBackup",["destinationPath","acknowledgeUnencrypted"],"CC-SEC-006","PORTABLE-001"],["inspectPortableBackup",["archivePath"],"CC-SEC-006","PORTABLE-002"],["importPortableBackup",["archivePath","confirmed"],"CC-SEC-006","PORTABLE-003"]],
-  "topLevelCommandCount": 63,
+  "topLevelCommandsAdded": [["previewResume", ["personaId", "template"], "CC-FR-006", "RES-PREVIEW-001"],["getJobStatusEvents",["matchId"],"CC-FR-011","JOB-AUDIT-001"],["checkUpdate",[],"CC-FR-024","UPD-001"],["downloadUpdate",[],"CC-FR-024","UPD-002"],["installUpdate",[],"CC-FR-024","UPD-003"],["exportPortableBackup",["destinationPath","acknowledgeUnencrypted"],"CC-SEC-006","PORTABLE-001"],["inspectPortableBackup",["archivePath"],"CC-SEC-006","PORTABLE-002"],["importPortableBackup",["archivePath","confirmed"],"CC-SEC-006","PORTABLE-003"],["writeTextFile",["destinationPath","content"],"CC-FR-006","RES-MD-EXPORT-001"]],
+  "topLevelCommandCount": 62,
   "backgroundOperations": {
     "structure_experience": {
       "request": {
@@ -58,8 +58,6 @@
     "getLearningPathsBySource": {"optionalRequestFields":["sourceType"],"sourceTypes":["skill_graph","job_gap","manual","llm_with_skill_graph"]},
     "updateLearningProgress": {"requestRequired":["pathId","itemId","status","expectedVersion"],"completionRequiredWhenCompleted":"completionNote","responseRequired":["itemId","status","version","pathVersion","completionNote"],"concurrency":"optimistic expectedVersion; item and path version increment transactionally"},
     "checkUpdate|downloadUpdate|installUpdate": {"feature":"updater","transport":"tauri-plugin-updater v2 with pinned public key; plugin verifies signed artifacts before staging","states":["idle","checking","available","downloading","verifying","staged","applying","succeeded","failed","rolled_back"],"disabledBehavior":"UNAVAILABLE when production updater feature is disabled","privateKeyPolicy":"never stored in repository or application"},
-    "getExperienceRevisions": {"requestRequired":["experienceId"],"responseRequired":["items"],"itemRequired":["experienceId","revision","source","snapshot","deleted","createdAt"],"limit":3,"ordering":"revision DESC","source":"migration|create|update|ai_enrichment|restore|delete"},
-    "restoreExperienceRevision": {"requestRequired":["experienceId","revision","expectedVersion"],"responseType":"ExperienceDto","concurrency":"CAS; stale expectedVersion is CONFLICT","missingRevision":"NOT_FOUND","deletedRevision":"NOT_FOUND; undelete is not supported"},
     "exportPortableBackup": {"requestRequired":["destinationPath","acknowledgeUnencrypted"],"ackPolicy":"acknowledgeUnencrypted must be true","responseRequired":["manifest","warning"],"encrypted":false},
     "inspectPortableBackup": {"requestRequired":["archivePath"],"responseRequired":["manifest","recordCounts","appVersion","schemaVersion","dryRun","pendingRestore","safetyBackup"],"dryRun":true,"mutation":"does not modify the current user database; a temporary candidate is written and removed"},
     "importPortableBackup": {"requestRequired":["archivePath","confirmed"],"confirmPolicy":"confirmed must be true","responseRequired":["manifest","recordCounts","appVersion","schemaVersion","dryRun","pendingRestore","safetyBackup","restartRequired"],"staging":"atomic restore-pending; current DB safety backup first"},

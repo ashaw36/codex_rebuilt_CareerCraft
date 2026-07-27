@@ -39,6 +39,7 @@ fn run_operation(
         }
         "reframe_resume" => crate::interface::commands::reframe_resume_with_cancel(payload, cancel),
         "generate_learning_path" => get_learning_path(payload),
+        "enrich_custom_skill_resources" => enrich_custom_skill_resources_with_cancel(payload, cancel),
         "export_resume_pdf" => export_resume_pdf(payload),
         "import_file" => import_file(payload),
         "import_experiences" => import_experiences(payload),
@@ -58,6 +59,9 @@ fn run_operation(
             }),
         "structure_experience" => {
             crate::interface::commands::structure_experience_with_cancel(payload, cancel)
+        }
+        "recommend_persona_weights" => {
+            crate::interface::commands::recommend_persona_weights_with_cancel(payload, cancel)
         }
         _ => crate::error::Envelope::unsupported(operation),
     };
@@ -847,12 +851,11 @@ pub fn run() {
             inspect_portable_backup,
             import_portable_backup,
             restore_backup,
+            write_text_file,
             check_update,
             download_update,
             install_update,
             get_experiences,
-            get_experience_revisions,
-            restore_experience_revision,
             save_experience,
             delete_experience,
             get_personas,

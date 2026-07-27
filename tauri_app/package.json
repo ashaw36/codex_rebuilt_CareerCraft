@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run --coverage",
     "tauri": "tauri",
+    "desktop:dev": "tauri dev --features desktop",
     "desktop:build": "npm run build && tauri build --features desktop",
     "desktop:build:e2e": "tsc --noEmit && vite build --mode e2e && tauri build --debug --features wdio --no-bundle --config src-tauri/tauri.wdio.conf.json",
     "test:desktop:e2e": "node scripts/embedded-smoke.mjs",

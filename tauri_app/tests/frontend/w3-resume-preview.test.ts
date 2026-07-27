@@ -1,12 +1,177 @@
-import{beforeEach,describe,expect,it,vi}from"vitest";import{bind as bindResume,getResumeUiState}from"../../src/features/actions/resume";import{bind as bindExtra}from"../../src/features/actions/resume-extra";import{TaskStore}from"../../src/shared/state/tasks";import type{ResumeActions,WorkspaceDataSource,WorkspaceSnapshot}from"../../src/api/data-source";import type{ResumePreviewDto,ResumeTemplateId}from"../../src/api/contracts";
-const tick=()=>new Promise(r=>setTimeout(r,0));const snapshot:WorkspaceSnapshot={experiences:[],personas:[{id:"p1",name:"One",targetRole:"",positioning:"",fit:0},{id:"p2",name:"Two",targetRole:"",positioning:"",fit:0}],jobs:[],resumes:[{id:"v-old",title:"Old",persona:"p2",template:"classic",version:1,updatedAt:"old",preview:"# Old"},{id:"v-new",title:"New",persona:"p2",template:"modern",version:2,updatedAt:"new",preview:"# New"}],skills:[],learning:[],providers:[]};
-const preview=(template:ResumeTemplateId,markdown=`# ${template}`):ResumePreviewDto=>({personaId:"p2",template,markdown,contentHash:`hash-${template}`,selectedExperienceIds:[],fitScores:[],warnings:[]});
-function setup(previewResume=vi.fn().mockImplementation((_p:string,t:ResumeTemplateId)=>Promise.resolve(preview(t))),data:WorkspaceSnapshot=snapshot){const root=document.createElement("div");root.innerHTML='<button data-action="generate-resume">保存</button><div class="split-layout"><section><button data-resume-version="v-old">old</button><button data-resume-version="v-new">new</button></section><section class="paper"><section class="empty-state"></section><button>导出 Markdown</button><button data-action="export-pdf">PDF</button></section></div>';root.querySelectorAll<HTMLElement>("[data-resume-version]").forEach(node=>node.dataset.resumePersona=data.resumes.find(x=>x.id===node.dataset.resumeVersion)?.persona??"");const source={load:vi.fn().mockResolvedValue(data),previewResume,generateResume:vi.fn(),exportResumePdf:vi.fn().mockResolvedValue({pdfBase64:"UERG",filename:"r.pdf",versionId:"v",template:"classic",contentHash:"h"}),listResumeVersions:vi.fn().mockResolvedValue([]),diffResumeVersions:vi.fn(),restoreResumeVersion:vi.fn(),chatRefineResume:vi.fn()}as unknown as WorkspaceDataSource&ResumeActions;bindResume(root,source,new TaskStore(),vi.fn());return{root,source,previewResume}}
-describe("W3 side-effect-free resume preview",()=>{beforeEach(()=>{localStorage.setItem("careercraft:selected-persona","p2");vi.stubGlobal("URL",{createObjectURL:vi.fn().mockReturnValue("blob:test"),revokeObjectURL:vi.fn()});vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{})});
- it("keeps only the last rapid template response and never generates",async()=>{let modern!:(v:ResumePreviewDto)=>void,technical!:(v:ResumePreviewDto)=>void;const calls=vi.fn((_p:string,t:ResumeTemplateId)=>new Promise<ResumePreviewDto>(resolve=>{if(t==="modern")modern=resolve;else technical=resolve}));const{root,source}=setup(calls);root.querySelector<HTMLButtonElement>('[data-resume-template="modern"]')!.click();await tick();root.querySelector<HTMLButtonElement>('[data-resume-template="technical"]')!.click();await tick();technical(preview("technical","<img src=x onerror=1> latest"));await tick();modern(preview("modern","stale"));await tick();const screen=root.querySelector<HTMLElement>(".resume-preview")!;expect(screen.textContent).toContain("latest");expect(screen.dataset).toMatchObject({personaId:"p2",template:"technical",contentHash:"hash-technical"});expect(root.querySelector("img")).toBeNull();expect(source.generateResume).not.toHaveBeenCalled()});
- it("uses selected persona for preview and explicit save",async()=>{const{root,source,previewResume}=setup();root.querySelector<HTMLButtonElement>('[data-resume-template="classic"]')!.click();await tick();expect(previewResume).toHaveBeenCalledWith("p2","classic");root.querySelector<HTMLButtonElement>('[data-action="generate-resume"]')!.click();await tick();expect(source.generateResume).toHaveBeenCalledWith("p2","classic")});
- it("exports the explicitly selected version as PDF",async()=>{const{root,source}=setup();root.querySelector<HTMLButtonElement>('[data-resume-version="v-old"]')!.click();root.querySelector<HTMLButtonElement>('[data-action="export-pdf"]')!.click();await tick();expect(source.exportResumePdf).toHaveBeenCalledWith("p2","v-old")});
- it("exports current in-memory preview as Markdown without generating",async()=>{const{root,source}=setup();bindExtra(root,source,new TaskStore());root.querySelector<HTMLButtonElement>('[data-resume-template="executive"]')!.click();await tick();[...root.querySelectorAll<HTMLButtonElement>("button")].find(x=>x.textContent==="导出 Markdown")!.click();await tick();expect(getResumeUiState(root)).toMatchObject({personaId:"p2",template:"executive",contentHash:"hash-executive"});expect(source.generateResume).not.toHaveBeenCalled();expect(URL.createObjectURL).toHaveBeenCalled()});
- it("atomically clears p1 preview and version when switching to p2",async()=>{let resolveOld!:(v:ResumePreviewDto)=>void;const pending=vi.fn(()=>new Promise<ResumePreviewDto>(resolve=>resolveOld=resolve));const data={...snapshot,resumes:[{id:"v-old",title:"P1",persona:"p1",template:"classic",version:1,updatedAt:"old",preview:"# P1"},{id:"v-new",title:"P2",persona:"p2",template:"modern",version:1,updatedAt:"new",preview:"# P2"}]};localStorage.setItem("careercraft:selected-persona","p1");const{root,source}=setup(pending,data);root.querySelector<HTMLButtonElement>('[data-resume-version="v-old"]')!.click();root.querySelector<HTMLButtonElement>('[data-resume-template="classic"]')!.click();await tick();localStorage.setItem("careercraft:selected-persona","p2");root.querySelector<HTMLButtonElement>('[data-action="export-pdf"]')!.click();await tick();resolveOld(preview("classic","# stale p1"));await tick();expect(source.exportResumePdf).toHaveBeenCalledWith("p2","v-new");expect(source.exportResumePdf).not.toHaveBeenCalledWith("p2","v-old");expect(root.textContent).not.toContain("stale p1");expect(getResumeUiState(root)).toMatchObject({personaId:"p2",selectedVersionId:"v-new",markdown:undefined,contentHash:undefined})});
- it("clears a visible p1 preview and ignores its stale DOM version after p2 is selected",async()=>{const data={...snapshot,resumes:[{id:"v-old",title:"P1",persona:"p1",template:"classic",version:1,updatedAt:"old",preview:"# P1"},{id:"v-new",title:"P2",persona:"p2",template:"modern",version:1,updatedAt:"new",preview:"# P2"}]};localStorage.setItem("careercraft:selected-persona","p1");const{root,source}=setup(vi.fn().mockResolvedValue({...preview("classic","# visible p1"),personaId:"p1"}),data);root.querySelector<HTMLButtonElement>('[data-resume-template="classic"]')!.click();await tick();expect(root.textContent).toContain("visible p1");localStorage.setItem("careercraft:selected-persona","p2");root.querySelector<HTMLButtonElement>('[data-resume-version="v-old"]')!.click();root.querySelector<HTMLButtonElement>('[data-action="export-pdf"]')!.click();await tick();expect(root.textContent).not.toContain("visible p1");expect(source.exportResumePdf).toHaveBeenCalledWith("p2","v-new");expect(source.exportResumePdf).not.toHaveBeenCalledWith("p2","v-old")});
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { bind as bindResume, getResumeUiState } from "../../src/features/actions/resume";
+import { bind as bindExtra } from "../../src/features/actions/resume-extra";
+import { TaskStore } from "../../src/shared/state/tasks";
+import type { ResumeActions, WorkspaceDataSource, WorkspaceSnapshot } from "../../src/api/data-source";
+import type { ResumePreviewDto, ResumeTemplateId } from "../../src/api/contracts";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  save: vi.fn().mockResolvedValue("D:/tmp/resume.md"),
+}));
+vi.mock("../../src/api/client", () => ({
+  api: {
+    command: vi.fn().mockResolvedValue({ success: true, data: { saved: true } }),
+  },
+  unwrap: (result: { success: true; data: unknown } | { success: false; error: unknown }) => {
+    if (!result.success) throw result.error;
+    return result.data;
+  },
+}));
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const snapshot: WorkspaceSnapshot = {
+  experiences: [],
+  personas: [
+    { id: "p1", name: "One", targetRole: "", positioning: "", fit: 0 },
+    { id: "p2", name: "Two", targetRole: "", positioning: "", fit: 0 },
+  ],
+  jobs: [],
+  resumes: [
+    { id: "v-old", title: "Old", persona: "p2", template: "classic", version: 1, updatedAt: "old", preview: "# Old" },
+    { id: "v-new", title: "New", persona: "p2", template: "modern", version: 2, updatedAt: "new", preview: "# New" },
+  ],
+  skills: [],
+  learning: [],
+  providers: [],
+};
+const preview = (template: ResumeTemplateId, markdown = `# ${template}`, personaId = "p2"): ResumePreviewDto => ({
+  personaId,
+  template,
+  markdown,
+  contentHash: `hash-${template}`,
+  selectedExperienceIds: [],
+  fitScores: [],
+  warnings: [],
+});
+
+function setup(
+  previewResume = vi.fn().mockImplementation((_p: string, t: ResumeTemplateId) => Promise.resolve(preview(t))),
+  data: WorkspaceSnapshot = snapshot,
+  listResumeVersions = vi.fn().mockImplementation(async (personaId: string) =>
+    (data.resumes ?? [])
+      .filter((x) => x.persona === personaId)
+      .map((x) => ({
+        versionId: x.id,
+        personaId: x.persona,
+        revision: x.version,
+        template: x.template,
+        markdown: x.preview,
+        createdAt: x.updatedAt,
+      })),
+  ),
+) {
+  const root = document.createElement("div");
+  root.innerHTML = `
+    <button data-action="generate-resume">生成并保存</button>
+    <div class="toolbar resume-context">
+      <select data-resume-persona><option value="p1">One</option><option value="p2" selected>Two</option></select>
+      <p data-resume-status></p>
+      <button type="button" data-resume-versions>版本管理</button>
+    </div>
+    <section class="paper resume-stage"><section class="empty-state"></section></section>
+    <div class="toolbar resume-actions">
+      <button data-action="export-markdown">导出 Markdown</button>
+    </div>`;
+  const source = {
+    load: vi.fn().mockResolvedValue(data),
+    previewResume,
+    generateResume: vi.fn(),
+    listResumeVersions,
+    diffResumeVersions: vi.fn(),
+    restoreResumeVersion: vi.fn(),
+    chatRefineResume: vi.fn(),
+  } as unknown as WorkspaceDataSource & ResumeActions;
+  bindResume(root, source, new TaskStore(), vi.fn());
+  return { root, source, previewResume, listResumeVersions };
+}
+
+describe("W3 paper-first resume preview", () => {
+  beforeEach(() => {
+    localStorage.setItem("careercraft:selected-persona", "p2");
+  });
+
+  it("saves with default template without requiring a prior preview click", async () => {
+    const { root, source } = setup();
+    await tick();
+    root.querySelector<HTMLButtonElement>('[data-action="generate-resume"]')!.click();
+    await tick();
+    expect(source.generateResume).toHaveBeenCalledWith("p2", expect.any(String));
+  });
+
+  it("exports markdown via save dialog without generating", async () => {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const { api } = await import("../../src/api/client");
+    const { root, source } = setup();
+    bindExtra(root, source, new TaskStore());
+    await tick();
+    root.querySelector<HTMLButtonElement>('[data-action="export-markdown"]')!.click();
+    await tick();
+    await tick();
+    expect(source.generateResume).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalled();
+    expect(api.command).toHaveBeenCalledWith(
+      "write_text_file",
+      expect.objectContaining({ destinationPath: "D:/tmp/resume.md" }),
+    );
+  });
+
+  it("loads saved paper preview when switching persona", async () => {
+    const data = {
+      ...snapshot,
+      resumes: [
+        { id: "v-p1", title: "P1", persona: "p1", template: "classic", version: 1, updatedAt: "old", preview: "# P1 paper" },
+        { id: "v-p2", title: "P2", persona: "p2", template: "modern", version: 1, updatedAt: "new", preview: "# P2 paper" },
+      ],
+    };
+    localStorage.setItem("careercraft:selected-persona", "p1");
+    const { root, previewResume } = setup(vi.fn(), data);
+    await tick();
+    const select = root.querySelector<HTMLSelectElement>("[data-resume-persona]")!;
+    select.value = "p1";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+    await tick();
+    expect(root.textContent).toContain("P1 paper");
+    expect(getResumeUiState(root)).toMatchObject({ personaId: "p1", markdown: "# P1 paper", mode: "saved" });
+    select.value = "p2";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+    await tick();
+    expect(root.textContent).toContain("P2 paper");
+    expect(root.textContent).not.toContain("P1 paper");
+    expect(getResumeUiState(root)).toMatchObject({ personaId: "p2", markdown: "# P2 paper" });
+    expect(previewResume).not.toHaveBeenCalled();
+  });
+
+  it("falls back to live preview when persona has no saved version", async () => {
+    const data = {
+      ...snapshot,
+      resumes: [],
+    };
+    const { root, previewResume } = setup(
+      vi.fn().mockResolvedValue(preview("classic", "# live preview", "p1")),
+      data,
+    );
+    await tick();
+    const select = root.querySelector<HTMLSelectElement>("[data-resume-persona]")!;
+    select.value = "p1";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+    await tick();
+    expect(previewResume).toHaveBeenCalledWith("p1", "classic");
+    expect(root.textContent).toContain("live preview");
+    expect(getResumeUiState(root)).toMatchObject({ personaId: "p1", mode: "preview" });
+  });
+
+  it("opens version management dialog", async () => {
+    const { root, source } = setup();
+    await tick();
+    (source.listResumeVersions as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { versionId: "v-new", template: "modern", revision: 2, createdAt: "today", markdown: "# New" },
+    ]);
+    root.querySelector<HTMLButtonElement>("[data-resume-versions]")!.click();
+    await tick();
+    expect(root.querySelector("[data-resume-version-dialog]")).not.toBeNull();
+    expect(root.textContent).toContain("版本管理");
+  });
 });

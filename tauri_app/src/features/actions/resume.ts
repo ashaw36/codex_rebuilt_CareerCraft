@@ -1,14 +1,274 @@
-import type{Json,ResumeTemplateId}from"../../api/contracts";import type{ResumeActions,WorkspaceDataSource}from"../../api/data-source";import{escapeHtml as esc}from"../../shared/html";import type{TaskStore}from"../../shared/state/tasks";import{selectedPersonaId}from"./persona";
-const obj=(v:Json)=>v as Record<string,unknown>;const report=(t:TaskStore,l:string,p:"completed"|"failed",m:string)=>t.upsert({id:crypto.randomUUID(),label:l,phase:p,message:m,...(p==="completed"?{progress:100}:{retryable:true})});
-export const resumeTemplates:readonly ResumeTemplateId[]=["classic","modern","compact","executive","technical"];
-export interface ResumeUiState{personaId?:string;template:ResumeTemplateId;markdown?:string;contentHash?:string;selectedVersionId?:string;request:number}
-const states=new WeakMap<HTMLElement,ResumeUiState>();export const getResumeUiState=(root:HTMLElement)=>states.get(root);
-export function downloadPdf(result:Json){const v=obj(result);if(typeof v.pdfBase64!=="string")return;const bytes=Uint8Array.from(atob(v.pdfBase64),c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:"application/pdf"}));const link=document.createElement("a");link.href=url;link.download=String(v.filename??"resume.pdf").replace(/[\\/:*?"<>|]/g,"_");link.click();setTimeout(()=>URL.revokeObjectURL(url),0)}
-export function bind(root:HTMLElement,source:WorkspaceDataSource&ResumeActions,tasks:TaskStore,reload:()=>Promise<void>){
- const state=states.get(root)??{template:"classic",request:0,personaId:selectedPersonaId()??undefined};states.set(root,state);const persona=async()=>{const data=await source.load();const p=data.personas.find(x=>x.id===selectedPersonaId())??data.personas[0];if(p&&state.personaId!==p.id){state.request++;state.personaId=p.id;state.markdown=undefined;state.contentHash=undefined;state.selectedVersionId=(data.resumes??[]).filter(x=>x.persona===p.id).at(-1)?.id;const screen=root.querySelector<HTMLElement>(".resume-preview")??root.querySelector<HTMLElement>(".empty-state");if(screen){screen.textContent="选择模板以预览当前角色简历。";screen.className="empty-state";delete screen.dataset.personaId;delete screen.dataset.template;delete screen.dataset.contentHash}root.querySelectorAll("[data-resume-version].selected").forEach(x=>x.classList.remove("selected"))}else if(p&&!state.selectedVersionId)state.selectedVersionId=(data.resumes??[]).filter(x=>x.persona===p.id).at(-1)?.id;return p};
- const paper=root.querySelector<HTMLElement>(".paper");if(paper){const controls=document.createElement("div");controls.className="toolbar";controls.setAttribute("aria-label","简历模板");for(const template of resumeTemplates){const button=document.createElement("button");button.type="button";button.className=template===state.template?"primary":"secondary";button.dataset.resumeTemplate=template;button.textContent=template;button.addEventListener("click",async()=>{state.template=template;let request=state.request;try{const p=await persona();if(!p)throw new Error("请先创建角色");request=++state.request;const preview=await source.previewResume(p.id,template);if(request!==state.request)return;state.personaId=preview.personaId;state.template=preview.template;state.markdown=preview.markdown;state.contentHash=preview.contentHash;const host=root.querySelector<HTMLElement>(".resume-preview")??root.querySelector<HTMLElement>(".empty-state");if(host){host.textContent=preview.markdown;host.className="resume-preview";host.dataset.personaId=preview.personaId;host.dataset.template=preview.template;host.dataset.contentHash=preview.contentHash}root.querySelectorAll<HTMLElement>("[data-resume-template]").forEach(x=>x.className=x.dataset.resumeTemplate===template?"primary":"secondary")}catch(error){if(request===state.request)report(tasks,"简历预览","failed",(error as Error).message)}});controls.append(button)}paper.prepend(controls)}
- root.querySelector<HTMLElement>('[data-action="generate-resume"]')?.addEventListener("click",async()=>{try{const p=await persona();if(!p)throw new Error("请先创建角色");await source.generateResume(p.id,state.template);report(tasks,"保存简历版本","completed","已保存新版本。");await reload()}catch(error){report(tasks,"保存简历版本","failed",(error as Error).message)}});
- root.querySelector<HTMLElement>('[data-action="export-pdf"]')?.addEventListener("click",async()=>{try{const p=await persona();if(!p)throw new Error("请先创建角色");downloadPdf(await source.exportResumePdf(p.id,state.selectedVersionId));report(tasks,"导出 PDF","completed","操作完成。")}catch(error){report(tasks,"导出 PDF","failed",(error as Error).message)}});
- root.querySelectorAll<HTMLElement>("[data-resume-version]").forEach(node=>node.addEventListener("click",()=>{if(!state.personaId||node.dataset.resumePersona!==state.personaId){state.request++;void reload();return}state.selectedVersionId=node.dataset.resumeVersion;root.querySelectorAll("[data-resume-version]").forEach(x=>x.classList.toggle("selected",x===node))}));
- const host=root.querySelector(".split-layout section");if(!host)return;const manage=document.createElement("button");manage.textContent="管理版本";manage.addEventListener("click",async()=>{const p=await persona();if(!p)return report(tasks,"简历版本","failed","请先创建角色。");const versions=await source.listResumeVersions(p.id);root.insertAdjacentHTML("beforeend",`<div class="modal-backdrop"><section class="onboarding"><h1>简历版本</h1>${versions.map(v=>{const id=String(obj(v).versionId??obj(v).id??"");return`<p>${esc(id)} <button data-restore-version="${esc(id)}">恢复</button></p>`}).join("")}<button data-diff-versions>比较前两版</button><button data-close-versions>关闭</button></section></div>`);root.querySelectorAll<HTMLElement>("[data-restore-version]").forEach(n=>n.addEventListener("click",async()=>{await source.restoreResumeVersion(p.id,n.dataset.restoreVersion??"");await reload()}));root.querySelector<HTMLElement>("[data-diff-versions]")?.addEventListener("click",async()=>{if(versions.length>=2)report(tasks,"版本比较","completed",JSON.stringify(await source.diffResumeVersions(String(obj(versions[0]!).versionId??obj(versions[0]!).id),String(obj(versions[1]!).versionId??obj(versions[1]!).id))))});root.querySelector<HTMLElement>("[data-close-versions]")?.addEventListener("click",()=>root.querySelector(".modal-backdrop:last-child")?.remove())});host.append(manage)
+import type { Json, ResumeTemplateId } from "../../api/contracts";
+import type { ResumeActions, WorkspaceDataSource } from "../../api/data-source";
+import { escapeHtml as esc } from "../../shared/html";
+import type { TaskStore } from "../../shared/state/tasks";
+import { selectedPersonaId } from "./persona";
+
+const obj = (v: Json) => v as Record<string, unknown>;
+const DEFAULT_TEMPLATE: ResumeTemplateId = "classic";
+const report = (t: TaskStore, l: string, p: "completed" | "failed", m: string) =>
+  t.upsert({
+    id: crypto.randomUUID(),
+    label: l,
+    phase: p,
+    message: m,
+    ...(p === "completed" ? { progress: 100 } : { retryable: true }),
+  });
+
+export interface ResumeUiState {
+  personaId?: string;
+  template: ResumeTemplateId;
+  markdown?: string;
+  contentHash?: string;
+  selectedVersionId?: string;
+  mode: "empty" | "preview" | "saved";
+  request: number;
+}
+
+const states = new WeakMap<HTMLElement, ResumeUiState>();
+export const getResumeUiState = (root: HTMLElement) => states.get(root);
+
+function setStatus(root: HTMLElement, text: string) {
+  const node = root.querySelector<HTMLElement>("[data-resume-status]");
+  if (node) node.textContent = text;
+}
+
+function paintPreview(
+  root: HTMLElement,
+  state: ResumeUiState,
+  markdown: string,
+  meta: { personaId: string; template?: ResumeTemplateId; contentHash?: string },
+) {
+  const host =
+    root.querySelector<HTMLElement>(".resume-preview") ??
+    root.querySelector<HTMLElement>(".empty-state");
+  if (!host) return;
+  host.textContent = markdown;
+  host.className = "resume-preview";
+  host.dataset.personaId = meta.personaId;
+  const template = meta.template ?? state.template;
+  host.dataset.template = template;
+  if (meta.contentHash) host.dataset.contentHash = meta.contentHash;
+  else delete host.dataset.contentHash;
+  state.personaId = meta.personaId;
+  state.template = template;
+  state.markdown = markdown;
+  state.contentHash = meta.contentHash;
+}
+
+/** Paint a saved/generated version onto the paper without waiting for a full page reload. */
+export function paintResumePaper(
+  root: HTMLElement,
+  markdown: string,
+  meta: {
+    personaId: string;
+    template?: ResumeTemplateId;
+    contentHash?: string;
+    versionId?: string;
+    revision?: string | number;
+  },
+) {
+  const state = states.get(root) ?? {
+    template: DEFAULT_TEMPLATE,
+    request: 0,
+    mode: "empty" as const,
+  };
+  states.set(root, state);
+  paintPreview(root, state, markdown, meta);
+  state.selectedVersionId = meta.versionId;
+  state.mode = "saved";
+  setStatus(
+    root,
+    meta.revision !== undefined && meta.revision !== ""
+      ? `已保存 · 第 ${String(meta.revision)} 版`
+      : "已保存",
+  );
+}
+
+function clearPreview(root: HTMLElement, state: ResumeUiState, message: string) {
+  const host =
+    root.querySelector<HTMLElement>(".resume-preview") ??
+    root.querySelector<HTMLElement>(".empty-state");
+  if (host) {
+    host.className = "empty-state";
+    host.innerHTML = `<h2>还没有简历预览</h2><p>${esc(message)}</p>`;
+    delete host.dataset.personaId;
+    delete host.dataset.template;
+    delete host.dataset.contentHash;
+  }
+  state.markdown = undefined;
+  state.contentHash = undefined;
+  state.mode = "empty";
+  setStatus(root, "尚未预览或保存");
+}
+
+function hydrateFromDom(root: HTMLElement, state: ResumeUiState) {
+  const host = root.querySelector<HTMLElement>(".resume-preview");
+  const markdown = host?.textContent?.trim();
+  if (!host || !markdown) return false;
+  state.markdown = markdown;
+  state.personaId = host.dataset.personaId || state.personaId;
+  state.template = (host.dataset.template as ResumeTemplateId) || state.template;
+  state.contentHash = host.dataset.contentHash;
+  state.mode = "saved";
+  return true;
+}
+
+export function bind(
+  root: HTMLElement,
+  source: WorkspaceDataSource & ResumeActions,
+  tasks: TaskStore,
+  reload: () => Promise<void>,
+) {
+  const state = states.get(root) ?? {
+    template: DEFAULT_TEMPLATE,
+    request: 0,
+    mode: "empty" as const,
+  };
+  states.set(root, state);
+
+  const loadPersonaPreview = async (personaId: string) => {
+    const request = ++state.request;
+    const hadDom = hydrateFromDom(root, state);
+    try {
+      const versions = await source.listResumeVersions(personaId);
+      if (request !== state.request) return;
+      const latest = versions.at(-1);
+      if (latest) {
+        const v = obj(latest);
+        const markdown = typeof v.markdown === "string" ? v.markdown : "";
+        if (markdown) {
+          paintPreview(root, state, markdown, {
+            personaId,
+            template: (String(v.template || DEFAULT_TEMPLATE) as ResumeTemplateId) || DEFAULT_TEMPLATE,
+            contentHash: typeof v.contentHash === "string" ? v.contentHash : undefined,
+          });
+          state.selectedVersionId = String(v.versionId ?? v.id ?? "");
+          state.mode = "saved";
+          setStatus(root, `已保存 · 第 ${String(v.revision ?? v.version ?? "?")} 版`);
+          return;
+        }
+      }
+      const preview = await source.previewResume(personaId, state.template || DEFAULT_TEMPLATE);
+      if (request !== state.request) return;
+      paintPreview(root, state, preview.markdown, {
+        personaId: preview.personaId,
+        template: preview.template,
+        contentHash: preview.contentHash,
+      });
+      state.selectedVersionId = undefined;
+      state.mode = "preview";
+      setStatus(root, "实时预览 · 未保存为新版本");
+    } catch {
+      if (request !== state.request) return;
+      // Keep SSR/DOM paper if we already have something visible; only clear when empty.
+      if (!hadDom && !state.markdown) {
+        clearPreview(root, state, "该角色还没有简历。可直接点「生成并保存」。");
+      }
+    }
+  };
+
+  const persona = async (forceLoad = false) => {
+    const data = await source.load();
+    const select = root.querySelector<HTMLSelectElement>("[data-resume-persona]");
+    const fromSelect = select?.value || selectedPersonaId();
+    const p = data.personas.find((x) => x.id === fromSelect) ?? data.personas[0];
+    if (!p) return p;
+    const changed = state.personaId !== p.id;
+    state.personaId = p.id;
+    localStorage.setItem("careercraft:selected-persona", p.id);
+    if (select && select.value !== p.id) select.value = p.id;
+    if (forceLoad || changed || !state.markdown) {
+      await loadPersonaPreview(p.id);
+    }
+    return p;
+  };
+
+  root.querySelector<HTMLSelectElement>("[data-resume-persona]")?.addEventListener("change", async (event) => {
+    const id = (event.currentTarget as HTMLSelectElement).value;
+    localStorage.setItem("careercraft:selected-persona", id);
+    state.personaId = undefined;
+    state.markdown = undefined;
+    state.selectedVersionId = undefined;
+    await persona(true);
+  });
+
+  root.querySelector<HTMLElement>('[data-action="generate-resume"]')?.addEventListener("click", async () => {
+    try {
+      const p = await persona();
+      if (!p) throw new Error("请先创建角色");
+      setStatus(root, "正在按经历权重生成并保存…");
+      const result = obj(await source.generateResume(p.id, state.template || DEFAULT_TEMPLATE));
+      const markdown = typeof result.markdown === "string" ? result.markdown : "";
+      if (markdown) {
+        paintResumePaper(root, markdown, {
+          personaId: p.id,
+          template: (String(result.template || state.template) as ResumeTemplateId) || DEFAULT_TEMPLATE,
+          contentHash: typeof result.contentHash === "string" ? result.contentHash : undefined,
+          versionId: String(result.versionId ?? ""),
+          revision: result.revision as string | number | undefined,
+        });
+      }
+      await reload();
+      if (!markdown) {
+        state.markdown = undefined;
+        await persona(true);
+      } else if (markdown) {
+        // reload() re-renders from snapshot; re-assert paper in case SSR lagged.
+        paintResumePaper(root, markdown, {
+          personaId: p.id,
+          template: (String(result.template || state.template) as ResumeTemplateId) || DEFAULT_TEMPLATE,
+          contentHash: typeof result.contentHash === "string" ? result.contentHash : undefined,
+          versionId: String(result.versionId ?? ""),
+          revision: result.revision as string | number | undefined,
+        });
+      }
+      report(tasks, "生成并保存", "completed", "已按经历权重生成并保存新版本（高权重经历保留更多要点）。");
+    } catch (error) {
+      report(tasks, "生成并保存", "failed", (error as Error).message || "生成失败");
+    }
+  });
+
+  root.querySelector<HTMLElement>("[data-resume-versions]")?.addEventListener("click", () => void openVersions());
+
+  async function openVersions() {
+    const p = await persona();
+    if (!p) return report(tasks, "简历版本", "failed", "请先创建角色。");
+    const versions = await source.listResumeVersions(p.id);
+    root.querySelector("[data-resume-version-dialog]")?.remove();
+    const rows = versions.length
+      ? versions
+          .map((raw) => {
+            const v = obj(raw);
+            const id = String(v.versionId ?? v.id ?? "");
+            const revision = String(v.revision ?? v.version ?? "");
+            const created = String(v.createdAt ?? "");
+            const markdown = typeof v.markdown === "string" ? v.markdown : "";
+            const selected = id === state.selectedVersionId ? " selected" : "";
+            return `<button type="button" class="content-row${selected}" data-pick-version="${esc(id)}" data-version-markdown="${esc(markdown)}" data-version-revision="${esc(revision)}"><span><strong>第 ${esc(revision)} 版</strong><small>${esc(created)}</small></span></button>`;
+          })
+          .join("")
+      : `<p class="empty-state">还没有已保存版本。先「生成并保存」。</p>`;
+    root.insertAdjacentHTML(
+      "beforeend",
+      `<div class="modal-backdrop" data-resume-version-dialog><section class="onboarding form-dialog resume-version-dialog" role="dialog" aria-modal="true" aria-labelledby="resume-version-title"><h1 id="resume-version-title">版本管理</h1><p class="helper">每角色最多保留约 5 个版本。点选一版即可载入纸面预览。</p><div class="resume-version-list" data-version-list>${rows}</div><div class="dialog-actions"><button type="button" class="primary" data-close-versions>完成</button></div></section></div>`,
+    );
+    const dialog = root.querySelector<HTMLElement>("[data-resume-version-dialog]")!;
+    dialog.querySelectorAll<HTMLElement>("[data-pick-version]").forEach((node) => {
+      node.addEventListener("click", () => {
+        state.selectedVersionId = node.dataset.pickVersion ?? "";
+        dialog.querySelectorAll("[data-pick-version]").forEach((x) => x.classList.toggle("selected", x === node));
+        const markdown = node.dataset.versionMarkdown ?? "";
+        if (markdown) {
+          paintPreview(root, state, markdown, { personaId: p.id });
+          state.mode = "saved";
+          setStatus(root, `已保存 · 第 ${node.dataset.versionRevision ?? "?"} 版`);
+        }
+      });
+    });
+    dialog.querySelector<HTMLElement>("[data-close-versions]")?.addEventListener("click", () => dialog.remove());
+  }
+
+  // Always hydrate paper when the resumes page binds (route enter / full re-render).
+  void persona(true);
 }

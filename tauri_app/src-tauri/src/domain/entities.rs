@@ -80,8 +80,8 @@ pub enum ExperienceStatus {
     Archived,
 }
 
-/// User-editable fields. `raw_description` is intentionally absent: the original
-/// input can only be set at creation/import, never by AI enrichment (CC-FR-001).
+/// User-editable fields for explicit user edits.
+/// AI enrichment must use `ExperienceEnrichment` and never overwrite `raw_description` (CC-FR-001).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExperiencePatch {
     pub title: Option<String>,
@@ -91,6 +91,10 @@ pub struct ExperiencePatch {
     pub status: Option<ExperienceStatus>,
     pub industry_tags: Option<Vec<String>>,
     pub education_level: Option<Option<EducationLevel>>,
+    pub raw_description: Option<String>,
+    pub kind: Option<ExperienceType>,
+    pub structured_achievements: Option<Vec<String>>,
+    pub skills_demonstrated: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

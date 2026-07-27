@@ -1,12 +1,17 @@
 # CareerCraft 需求—实现—测试—证据追踪矩阵
 
-更新：2026-07-22。状态只表示当前证据强度：`已证实`、`部分`、`已取代`。Rust/Vitest 为 Windows 本地自动化；`W6` 表示真实 Tauri/WebView2 E2E，当前未通过。
+更新：2026-07-27。状态只表示当前证据强度：`已证实`、`部分`、`已取代`、`已下线`。Rust/Vitest 为 Windows 本地自动化；`W6` 表示真实 Tauri/WebView2 E2E，当前未通过。
 
 ## 功能需求
 
 | ID | 实现位置 | 实际测试名/文件 | 最近证据 | 状态 |
 |---|---|---|---|---|
-| CC-FR-001 | `application/experience_structuring.rs`、`repositories/sqlite.rs` | `fenced_chinese_golden_preserves_raw_and_drops_untrusted_fields`；`revision_history_is_append_only_restorable_cas_safe_and_survives_restart`；`w1-experience-structure.test.ts`；`w9-experience-history.test.ts` | Rust 169；frontend 113 | 已证实；W9 复审 Go |
+| CC-FR-001 | `application/experience_structuring.rs`、`repositories/sqlite.rs` | `fenced_chinese_golden_*`；`revision_history_is_append_only_*`（静默审计）；`w1-experience-structure.test.ts` | 2026-07-27：UI/restore command 下线（方案 A）；用户编辑可改写原文；AI enrichment 仍不改原文 | 已修订 |
+| CC-UX-EXP-001 | `features/pages.ts`、`app.css` | 经历标题行操作区 `4ch`；无「修改记录」入口 | ITERATION_LOG_2026-07-27 | 进行中 |
+| CC-UX-EXP-002 | `pages.ts` `renderExperienceDialog`、`app.ts` | 统一可滚动完整字段添加/编辑弹窗 | ITERATION_LOG_2026-07-27 | 进行中 |
+| CC-UX-EXP-003 | `actions/experience.ts` | 搜索 + 类型本地筛选 | ITERATION_LOG_2026-07-27 | 进行中 |
+| CC-UX-SET-001 | `data-source.ts`、`app.ts` `saveProvider` | baseUrl 回传；新建 Key 必填；中文错误 | ITERATION_LOG_2026-07-27 | 进行中 |
+| CC-FR-001-HIST | 原 `get/restore_experience_revision` | 已从 command 契约移除（61 commands） | 方案 A | 已下线 |
 | CC-FR-002 | `application/experiences.rs`、SQLite repository | `crud_validation_conflict_and_not_found`；`lifecycle_and_overlap_warnings_are_explicit`；`experience_command_closes_lifecycle_and_returns_overlap_warning` | Rust 169 | 已证实 |
 | CC-FR-003 | `infra/documents/import.rs` | `accepts_txt_markdown_and_json`；`extracts_deflated_docx_and_rejects_bad_stream`；`extracts_pdf_literals_and_rejects_bad_header` | Rust 169；无人工视觉报告 | 已证实/系统签核部分 |
 | CC-FR-004 | `application/personas.rs`、`repositories/sqlite.rs` | `create_update_validation_conflict_not_found`；`deleting_persona_does_not_delete_experience`；`p0-workflows.test.ts` | Rust 169；frontend 113 | 已证实 |

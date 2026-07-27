@@ -80,7 +80,153 @@ fn consume_proposal(id: &str, base: &str, hash: &str) -> Result<String, AppError
     proposal.used = true;
     Ok(proposal.summary.clone())
 }
-const TUNING_PROMPT_VERSION: &str = "resume-tuning-v1";
+const TUNING_PROMPT_VERSION: &str = "resume-tuning-v2";
+fn strip_json_fence(value: &str) -> &str {
+    let trimmed = value.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```JSON"))
+        .or_else(|| trimmed.strip_prefix("```"))
+    {
+        rest.strip_suffix("```").unwrap_or(rest).trim()
+    } else {
+        trimmed
+    }
+}
+fn format_refinement_preview(payload: &Value, base: &ResumeRenderData) -> String {
+    let mut out = String::new();
+    if let Some(summary) = payload.get("summary").and_then(Value::as_str) {
+        out.push_str("【职业摘要】\n");
+        out.push_str(summary.trim());
+        out.push_str("\n\n");
+    } else if let Some(summary) = &base.summary {
+        out.push_str("【职业摘要】\n");
+        out.push_str(summary);
+        out.push_str("\n\n");
+    }
+    let updates = payload
+        .get("experiences")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for entry in &base.experience {
+        out.push_str(&format!("【{}】\n", entry.title));
+        if let Some(org) = &entry.organization {
+            out.push_str(org);
+            out.push('\n');
+        }
+        let patch = updates.iter().find(|item| {
+            item.get("sourceExperienceId").and_then(Value::as_str)
+                == Some(entry.source_experience_id.as_str())
+        });
+        let achievements = patch
+            .and_then(|item| item.get("achievements"))
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|rows| !rows.is_empty())
+            .unwrap_or_else(|| entry.achievements.clone());
+        for line in achievements {
+            out.push_str("- ");
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.trim().to_owned()
+}
+fn apply_experience_refinement(
+    data: &mut ResumeRenderData,
+    payload: &Value,
+) -> Result<(), AppError> {
+    if let Some(summary) = payload.get("summary").and_then(Value::as_str) {
+        let summary = summary.trim();
+        data.summary = if summary.is_empty() {
+            None
+        } else {
+            Some(summary.into())
+        };
+    }
+    let Some(items) = payload.get("experiences").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for item in items {
+        let id = item
+            .get("sourceExperienceId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if id.is_empty() {
+            continue;
+        }
+        let Some(entry) = data
+            .experience
+            .iter_mut()
+            .find(|entry| entry.source_experience_id == id)
+        else {
+            continue;
+        };
+        if let Some(summary) = item.get("summary").and_then(Value::as_str) {
+            let summary = summary.trim();
+            entry.summary = if summary.is_empty() {
+                None
+            } else {
+                Some(summary.into())
+            };
+        }
+        if let Some(rows) = item.get("achievements").and_then(Value::as_array) {
+            let achievements = rows
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if !achievements.is_empty() {
+                entry.achievements = achievements;
+            }
+        }
+    }
+    data.normalize();
+    data.validate().map_err(resume_error)?;
+    Ok(())
+}
+fn parse_refinement_payload(raw: &str, base: &ResumeRenderData) -> Result<Value, AppError> {
+    let json = strip_json_fence(raw);
+    let value: Value = serde_json::from_str(json).map_err(|_| {
+        AppError::Unavailable("LLM refinement must be valid JSON for experiences".into())
+    })?;
+    if !value.is_object() {
+        return Err(AppError::Unavailable(
+            "LLM refinement JSON must be an object".into(),
+        ));
+    }
+    if let Some(items) = value.get("experiences").and_then(Value::as_array) {
+        for item in items {
+            let id = item
+                .get("sourceExperienceId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if id.is_empty()
+                || !base
+                    .experience
+                    .iter()
+                    .any(|entry| entry.source_experience_id == id)
+            {
+                return Err(AppError::Unavailable(
+                    "LLM refinement referenced an unknown experience".into(),
+                ));
+            }
+        }
+    }
+    Ok(value)
+}
 fn parse_tuning_instruction_type(value: &str) -> Result<&'static str, AppError> {
     match value {
         "leadership" => Ok("leadership"),
@@ -93,13 +239,21 @@ fn parse_tuning_instruction_type(value: &str) -> Result<&'static str, AppError> 
     }
 }
 fn tuning_guidance(kind: &str) -> &'static str {
-    match kind{
-    "leadership"=>"Emphasize ownership, cross-functional influence, team leadership, and decision impact supported by existing facts.",
-    "metrics"=>"Prioritize existing measurable outcomes and numbers; never invent or extrapolate metrics.",
-    "concise"=>"Remove repetition and compress wording while preserving every material fact.",
-    "technical_depth"=>"Surface existing technical complexity, architecture, methods, and engineering decisions without adding skills.",
-    "job_alignment"=>"Reorder and emphasize existing evidence relevant to the supplied target role; never claim missing qualifications.",
-    _=>"Improve clarity and emphasis while preserving all facts.",}
+    match kind {
+        "leadership" => {
+            "突出已有事实中的主导权、跨团队协作、带队与决策影响；不要编造新事实。"
+        }
+        "metrics" => "优先保留已有可量化结果与数字；禁止编造或外推任何指标。",
+        "concise" => "删减重复表达并压缩措辞，同时保留全部实质事实。",
+        "technical_depth" => {
+            "突出已有技术复杂度、架构、方法与工程决策；不要新增未出现过的技能。"
+        }
+        "job_alignment" => {
+            "围绕目标岗位重排并强调已有证据；不要声称不具备的资质。"
+        }
+        "general" => "Improve clarity and emphasis in English while preserving all facts.",
+        _ => "在保留全部事实的前提下提升清晰度与侧重点。",
+    }
 }
 fn id() -> String {
     let nanos = std::time::SystemTime::now()
@@ -161,6 +315,12 @@ fn build(persona_id: &str) -> Result<BuiltResume, AppError> {
                 .iter()
                 .find(|w| w.experience_id == exp.id && w.user_overridden)
                 .cloned()
+                .or_else(|| {
+                    existing
+                        .iter()
+                        .find(|w| w.experience_id == exp.id)
+                        .cloned()
+                })
                 .unwrap_or_else(|| crate::domain::entities::RoleExperienceWeight {
                     id: String::new(),
                     persona_id: persona.id.clone(),
@@ -172,6 +332,13 @@ fn build(persona_id: &str) -> Result<BuiltResume, AppError> {
                 })
         })
         .collect::<Vec<_>>();
+    let score_of = |id: &str| {
+        weights
+            .iter()
+            .find(|w| w.experience_id == id)
+            .map(|w| w.relevance_score)
+            .unwrap_or(0.0)
+    };
     let selected_work =
         select_work_experiences(&experiences, &weights, persona.max_experiences as usize);
     let mut selected = selected_work;
@@ -199,23 +366,47 @@ fn build(persona_id: &str) -> Result<BuiltResume, AppError> {
     let mut work = Vec::new();
     let mut education = Vec::new();
     for item in selected {
+        let score = score_of(&item.id);
         skills.extend(item.skills_demonstrated.clone());
         let period = match (&item.start_date, &item.end_date) {
             (Some(start), Some(end)) => Some(format!("{start} – {end}")),
             (Some(start), None) => Some(format!("{start} – Present")),
             _ => None,
         };
+        let achievements = if matches!(
+            item.kind,
+            ExperienceType::Education | ExperienceType::Certification
+        ) {
+            item.structured_achievements.clone()
+        } else {
+            crate::application::resumes::allocate_achievements_by_weight(
+                &item.structured_achievements,
+                score,
+            )
+        };
+        let summary = if matches!(
+            item.kind,
+            ExperienceType::Education | ExperienceType::Certification
+        ) {
+            if item.raw_description.trim().is_empty() {
+                None
+            } else {
+                Some(item.raw_description)
+            }
+        } else if score >= 0.5 && !item.raw_description.trim().is_empty() {
+            Some(item.raw_description)
+        } else if achievements.is_empty() && !item.raw_description.trim().is_empty() {
+            Some(item.raw_description.chars().take(120).collect())
+        } else {
+            None
+        };
         let entry = ResumeEntry {
             source_experience_id: item.id,
             title: item.title,
             organization: item.organization,
             period,
-            summary: if item.raw_description.trim().is_empty() {
-                None
-            } else {
-                Some(item.raw_description)
-            },
-            achievements: item.structured_achievements,
+            summary,
+            achievements,
             skills: item.skills_demonstrated,
         };
         if matches!(
@@ -333,7 +524,7 @@ pub(crate) fn chat_refine_resume_with_cancel(
     cancel: &crate::infra::llm::CancellationToken,
 ) -> Envelope<Value> {
     chat_refine_resume_with_generator(payload, cancel, |persona, prompt, cancel| {
-        super::generate_for_persona(persona, prompt, cancel)
+        super::generate_for_persona_with_tokens(persona, prompt, 4096, cancel)
     })
 }
 fn chat_refine_resume_with_generator<F>(
@@ -396,14 +587,14 @@ where
                     "resume changed after refinement preview; generate a new preview".into(),
                 ));
             }
-            let summary = consume_proposal(
+            let stored = consume_proposal(
                 required(&payload, "proposalId")?,
                 base_version_id,
                 required(&payload, "contentHash")?,
             )?;
+            let refinement = parse_refinement_payload(&stored, &base.data)?;
             let mut data = base.data.clone();
-            data.summary = Some(summary);
-            data.validate().map_err(resume_error)?;
+            apply_experience_refinement(&mut data, &refinement)?;
             let tuned = save(ResumeVersion {
                 id: id(),
                 persona_id: base.persona_id,
@@ -416,23 +607,44 @@ where
             })?;
             return render_version(&tuned);
         }
-        let current = MarkdownExporter
-            .export(base.template, &base.data)
-            .map_err(|e| AppError::Unavailable(format!("resume render failed: {e:?}")))?;
-        let current = String::from_utf8(current).map_err(|_| AppError::Internal)?;
+        let experience_catalog = base
+            .data
+            .experience
+            .iter()
+            .map(|entry| {
+                json!({
+                    "sourceExperienceId": entry.source_experience_id,
+                    "title": entry.title,
+                    "organization": entry.organization,
+                    "achievements": entry.achievements,
+                    "summary": entry.summary,
+                })
+            })
+            .collect::<Vec<_>>();
         let instruction_type =
             parse_tuning_instruction_type(required(&payload, "instructionType")?)?;
         let guidance = tuning_guidance(instruction_type);
-        let prompt=format!("Prompt-Version:{TUNING_PROMPT_VERSION}\nInstruction-Type:{instruction_type}\nType-Guidance:{guidance}\n以下是用户当前简历：\n\n{current}\n\n用户调优指令：{instruction}\n\n仅返回一段适合作为简历职业摘要的文本。不得新增、猜测或改变任何事实、数字、技能、公司、职位或时间；只能基于原文调整表达和侧重点。不要返回标题、解释或代码块。");
-        let summary = generator(Some(persona_id), prompt, cancel)?;
-        if summary.trim().is_empty() {
+        let prompt = format!(
+            "Prompt-Version:{TUNING_PROMPT_VERSION}\nInstruction-Type:{instruction_type}\nType-Guidance:{guidance}\n你只改写简历经历要点的语气与侧重点。\n只返回一个 JSON 对象，键为：summary (string|null)、experiences (数组，元素为 {{sourceExperienceId, achievements:string[], summary?:string|null}})。\n规则：保持 sourceExperienceId 不变；不编造事实、数字、技能、公司、职位或日期；只改写已有 achievements；无变化的经历可省略；不要 markdown 代码块。\n语言：除 instructionType=general 外，summary 与 achievements 必须使用中文输出。\n当前经历 JSON：\n{}\n\n用户要求：\n{instruction}",
+            serde_json::to_string(&experience_catalog).unwrap_or_else(|_| "[]".into())
+        );
+        let raw = generator(Some(persona_id), prompt, cancel)?;
+        if raw.trim().is_empty() {
             return Err(AppError::Unavailable(
                 "LLM returned an empty refinement".into(),
             ));
         }
-        let (proposal_id, hash) = issue_proposal(&base.id, summary.clone());
+        let refinement = parse_refinement_payload(&raw, &base.data)?;
+        let preview_text = format_refinement_preview(&refinement, &base.data);
+        if preview_text.trim().is_empty() {
+            return Err(AppError::Unavailable(
+                "LLM refinement produced no experience updates".into(),
+            ));
+        }
+        let stored = serde_json::to_string(&refinement).map_err(|_| AppError::Internal)?;
+        let (proposal_id, hash) = issue_proposal(&base.id, stored);
         Ok(
-            json!({"requiresConfirmation":true,"instruction":instruction,"instructionType":instruction_type,"baseVersionId":base.id,"refinedSummary":summary,"proposalId":proposal_id,"contentHash":hash,"promptVersion":TUNING_PROMPT_VERSION,"cachePolicy":"no-store"}),
+            json!({"requiresConfirmation":true,"instruction":instruction,"instructionType":instruction_type,"baseVersionId":base.id,"refinedSummary":preview_text,"refinement":refinement,"proposalId":proposal_id,"contentHash":hash,"promptVersion":TUNING_PROMPT_VERSION,"cachePolicy":"no-store"}),
         )
     })())
 }
@@ -634,6 +846,16 @@ mod tests {
                     full_name: "Test User".into(),
                     ..Default::default()
                 },
+                summary: Some("Original summary".into()),
+                experience: vec![ResumeEntry {
+                    source_experience_id: "e1".into(),
+                    title: "Engineer".into(),
+                    organization: Some("Acme".into()),
+                    period: Some("2024".into()),
+                    summary: None,
+                    achievements: vec!["Built a dashboard".into()],
+                    skills: vec!["Rust".into()],
+                }],
                 ..Default::default()
             },
             parent_id: None,
@@ -648,13 +870,16 @@ mod tests {
             &cancel,
             |_, _, _| {
                 calls.set(calls.get() + 1);
-                Ok("Confirmed preview text".into())
+                Ok(r#"{"summary":"Concise summary","experiences":[{"sourceExperienceId":"e1","achievements":["Shipped a dashboard"]}]}"#.into())
             },
         ))
         .unwrap();
         assert_eq!(preview["success"], true);
         assert_eq!(preview["data"]["requiresConfirmation"], true);
-        assert_eq!(preview["data"]["refinedSummary"], "Confirmed preview text");
+        assert!(preview["data"]["refinedSummary"]
+            .as_str()
+            .unwrap()
+            .contains("Shipped a dashboard"));
         assert_eq!(calls.get(), 1);
         let c = Connection::open(&path).unwrap();
         assert_eq!(
@@ -674,7 +899,11 @@ mod tests {
         assert_eq!(repo.list("p").unwrap().len(), 2);
         assert_eq!(
             repo.latest("p").unwrap().unwrap().data.summary.as_deref(),
-            Some("Confirmed preview text")
+            Some("Concise summary")
+        );
+        assert_eq!(
+            repo.latest("p").unwrap().unwrap().data.experience[0].achievements,
+            vec!["Shipped a dashboard".to_string()]
         );
         drop(c);
         let stale=serde_json::to_value(chat_refine_resume_with_generator(Some(json!({"personaId":"p","instruction":"again","confirm":true,"baseVersionId":"base","proposalId":proposal_id,"contentHash":proposal_hash})),&cancel,|_,_,_|panic!("stale confirm must not call provider"))).unwrap();
@@ -717,7 +946,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             redone_version.data.summary.as_deref(),
-            Some("Confirmed preview text")
+            Some("Concise summary")
+        );
+        assert_eq!(
+            redone_version.data.experience[0].achievements,
+            vec!["Shipped a dashboard".to_string()]
         );
         assert_eq!(redone_version.data.header.full_name, "Test User");
         drop(c);
@@ -772,7 +1005,13 @@ mod tests {
         ] {
             let guidance = tuning_guidance(kind);
             assert!(!guidance.is_empty());
-            assert!(guidance.contains("existing") || guidance.contains("preserving"))
+            assert!(
+                guidance.contains("已有")
+                    || guidance.contains("保留")
+                    || guidance.contains("事实")
+                    || guidance.contains("existing")
+                    || guidance.contains("preserving")
+            )
         }
     }
     #[test]

@@ -104,8 +104,12 @@ pub struct OpenAiCompatibleProvider {
     client: reqwest::blocking::Client,
 }
 impl OpenAiCompatibleProvider {
+    /// Streaming refine/structure can run several minutes; do not use a short total timeout.
+    pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+    pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
     pub fn new(config: ProviderConfig, api_key: String) -> Result<Self, LlmError> {
-        Self::with_timeout(config, api_key, std::time::Duration::from_secs(30))
+        Self::with_timeout(config, api_key, Self::REQUEST_TIMEOUT)
     }
     fn with_timeout(
         config: ProviderConfig,
@@ -120,7 +124,7 @@ impl OpenAiCompatibleProvider {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::blocking::Client::builder()
             .resolve(&host, resolved)
-            .connect_timeout(std::time::Duration::from_secs(5))
+            .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -138,27 +142,52 @@ impl OpenAiCompatibleProvider {
         )
     }
     pub fn probe(&self) -> Result<(), LlmError> {
-        let request = GenerationRequest {
-            messages: vec![crate::domain::llm::LlmMessage {
-                role: crate::domain::llm::LlmRole::User,
-                content: "Reply OK".into(),
-            }],
-            preferred: None,
-            temperature: 0.0,
-            max_output_tokens: 1,
-        };
-        struct N;
-        impl Cancellation for N {
-            fn is_cancelled(&self) -> bool {
-                false
-            }
+        // Probe uses a short-lived client so connection checks stay snappy.
+        let probe = Self::with_timeout(
+            self.config.clone(),
+            self.api_key.clone(),
+            Self::PROBE_TIMEOUT,
+        )?;
+        let response = probe
+            .client
+            .post(probe.endpoint())
+            .bearer_auth(&probe.api_key)
+            .json(&serde_json::json!({
+                "model": probe.config.default_model,
+                "messages": [{"role":"user","content":"Reply OK"}],
+                "temperature": 0.0,
+                "max_tokens": 8,
+                "stream": false
+            }))
+            .send()
+            .map_err(|e| {
+                if e.is_timeout() {
+                    safe_error(LlmErrorKind::Timeout, "provider request timed out")
+                } else {
+                    safe_error(LlmErrorKind::Provider, "provider connection failed")
+                }
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(safe_error(
+                http_error_kind(status.as_u16()),
+                if status.as_u16() == 401 || status.as_u16() == 403 {
+                    "provider authentication failed"
+                } else {
+                    "provider rejected request"
+                },
+            ));
         }
-        struct S;
-        impl EventSink for S {
-            fn emit(&mut self, _: StreamEvent) {}
+        let body: serde_json::Value = response.json().map_err(|_| {
+            safe_error(LlmErrorKind::Provider, "provider returned invalid JSON")
+        })?;
+        if body.pointer("/choices/0").is_none() {
+            return Err(safe_error(
+                LlmErrorKind::Provider,
+                "provider rejected request",
+            ));
         }
-        self.generate(&self.config.default_model, &request, &N, &mut S)
-            .map(|_| ())
+        Ok(())
     }
 }
 fn safe_error(kind: LlmErrorKind, message: &str) -> LlmError {
@@ -334,8 +363,8 @@ mod tests {
             let n = socket.read(&mut request).unwrap();
             let request = String::from_utf8_lossy(&request[..n]).to_lowercase();
             assert!(request.contains("authorization: bearer test-secret"));
-            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
-            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"#;
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
         });
         let provider = OpenAiCompatibleProvider::new(
             ProviderConfig {
