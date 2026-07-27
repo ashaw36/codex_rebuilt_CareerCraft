@@ -339,6 +339,7 @@ export class ClientDataSource implements WorkspaceDataSource, ReframeActions, V2
         return { resourceWarning: text(obj(error as Json).message, "AI 学习资源分析暂不可用，可检查 AI 设置后编辑技能重试。") };
     } }
     async deleteCustomSkill(id: string) { unwrap(await this.client.deleteCustomSkill(id)); }
+    async deleteLearningPath(pathId: string, expectedVersion: number) { unwrap(await this.client.deleteLearningPath(pathId, expectedVersion)); }
     async simulateWhatIf(requiredSkills: string[], currentSkills: string[], hypotheticalSkills: string[]) { return unwrap(await this.client.simulateSkillWhatIf({ requiredSkills, currentSkills, hypotheticalSkills })); }
     async simulateJobWhatIf(personaId: string, jobMatchId: string, hypotheticalSkills: string[]) { return unwrap(await this.client.simulateSkillWhatIf({ personaId, jobMatchId, hypotheticalSkills })); }
     async updateLearning(id: string, status: string, _expectedVersion = 1, completionNote?: string) { let [pathId = "", itemId = ""] = id.split(":"); if (!itemId) {
@@ -414,6 +415,7 @@ export interface SkillLearningActions {
         resourceWarning?: string;
     } | void>;
     deleteCustomSkill(id: string): Promise<void>;
+    deleteLearningPath(pathId: string, expectedVersion: number): Promise<void>;
     simulateWhatIf(requiredSkills: string[], currentSkills: string[], hypotheticalSkills: string[]): Promise<Json>;
     updateLearning(id: string, status: string): Promise<void>;
     completeLearning(id: string, draft: {
@@ -455,7 +457,7 @@ Object.assign(FixtureDataSource.prototype, { async getSkillResources() { return 
         data: WorkspaceSnapshot;
     }).data.skills = data.skills.filter(x => x.id !== skill.id).concat({ id: skill.id ?? crypto.randomUUID(), name: skill.name, level: String(skill.level), evidence: 0, custom: true }); }, async deleteCustomSkill(this: FixtureDataSource, id: string) { const state = this as unknown as {
         data: WorkspaceSnapshot;
-    }; state.data.skills = state.data.skills.filter(x => x.id !== id); }, async simulateWhatIf(_r: string[], _c: string[], h: string[]) { return { delta: h.length * 10 }; }, async updateLearning() { }, async completeLearning(_id: string, draft: {
+    }; state.data.skills = state.data.skills.filter(x => x.id !== id); }, async deleteLearningPath(this: FixtureDataSource, pathId: string) { const state = this as unknown as { data: WorkspaceSnapshot }; state.data.learning = state.data.learning.filter(item => item.pathId !== pathId); }, async simulateWhatIf(_r: string[], _c: string[], h: string[]) { return { delta: h.length * 10 }; }, async updateLearning() { }, async completeLearning(_id: string, draft: {
         title: string;
         organization: string;
         rawDescription: string;

@@ -84,6 +84,26 @@ export function bind(root: HTMLElement, source: Source, tasks: TaskStore, reload
     catch (error) {
         report(tasks, "删除技能", "failed", (error as Error).message);
     } }));
+    root.querySelectorAll<HTMLElement>("[data-learning-jump]").forEach(node => node.addEventListener("click", () => {
+        const pathId = node.dataset.learningJump ?? "";
+        const target = [...root.querySelectorAll<HTMLElement>("[data-learning-path]")].find(path => path.dataset.learningPath === pathId);
+        if (!target) return;
+        target.tabIndex = -1;
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        target.focus({ preventScroll: true });
+    }));
+    root.querySelectorAll<HTMLElement>("[data-delete-learning-path]").forEach(node => node.addEventListener("click", async () => {
+        if (!confirm("确认删除这条学习路径？路径步骤会被删除，已经整理出的经历仍会保留。")) return;
+        node.setAttribute("aria-busy", "true");
+        try {
+            await source.deleteLearningPath(node.dataset.deleteLearningPath ?? "", Number(node.dataset.version ?? 1));
+            report(tasks, "删除学习路径", "completed", "学习路径已删除，已生成的经历不受影响。");
+            await reload();
+        } catch (error) {
+            node.removeAttribute("aria-busy");
+            report(tasks, "删除学习路径", "failed", (error as Error).message);
+        }
+    }));
     root.querySelectorAll<HTMLSelectElement>("[data-learning-status]").forEach(node => node.addEventListener("change", async () => { const id = node.dataset.learningStatus ?? "", item = (await source.load()).learning.find(x => x.id === id), completionNote = node.value === "completed" ? prompt("请填写学习完成说明（必填）")?.trim() : undefined; if (node.value === "completed" && !completionNote) {
         report(tasks, "更新学习进度", "failed", "完成学习时必须填写完成说明。");
         return;

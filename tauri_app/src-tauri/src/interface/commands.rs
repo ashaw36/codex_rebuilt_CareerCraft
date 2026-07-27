@@ -1662,12 +1662,16 @@ fn compact_learning_guidance(value: &str) -> Option<String> {
     if value.contains("http://") || value.contains("https://") {
         return None;
     }
-    let compact = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = value
+        .chars()
+        .filter(|character| !matches!(character, '#' | '*' | '`' | '>' | '_' | '~' | '•'))
+        .collect::<String>();
+    let compact = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if compact.is_empty() {
         return None;
     }
     let mut chars = compact.chars();
-    let shortened = chars.by_ref().take(120).collect::<String>();
+    let shortened = chars.by_ref().take(72).collect::<String>();
     Some(if chars.next().is_some() {
         format!("{}…", shortened.trim_end_matches(['，', '；', '。', '、']))
     } else {
@@ -1704,6 +1708,35 @@ pub fn get_learning_paths_by_source(payload: Option<Value>) -> Envelope<Value> {
         drop(s);
         let rows=metadata.into_iter().map(|(id,persona,target,source,status,context,version)|{let context_value=serde_json::from_str::<Value>(&context).map_err(|_|AppError::Internal)?;let skill_id=context_value.get("skillId").and_then(Value::as_str).unwrap_or("");let guidance=context_value.get("guidance").and_then(Value::as_str).unwrap_or("");let items=normalized_learning_items(&c,&id)?;Ok(json!({"pathId":id,"personaId":persona,"targetGap":target,"skillId":skill_id,"sourceType":source,"guidance":guidance,"status":status,"context":context_value,"version":version,"items":items}))}).collect::<Result<Vec<_>,AppError>>()?;
         Ok(json!(rows))
+    })())
+}
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn delete_learning_path(payload: Option<Value>) -> Envelope<Value> {
+    result((|| {
+        let value = payload.ok_or_else(|| AppError::Validation("payload is required".into()))?;
+        let path_id = required(&value, "pathId")?;
+        let expected_version = value
+            .get("expectedVersion")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| AppError::Validation("expectedVersion is required".into()))?;
+        let connection = connection()?;
+        let deleted = connection.execute(
+            "DELETE FROM learning_paths WHERE id=?1 AND version=?2",
+            rusqlite::params![path_id, expected_version],
+        )?;
+        if deleted == 0 {
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM learning_paths WHERE id=?1)",
+                [path_id],
+                |row| row.get(0),
+            )?;
+            return Err(if exists {
+                AppError::Conflict("learning path was modified".into())
+            } else {
+                AppError::NotFound("learning path".into())
+            });
+        }
+        Ok(json!({"deleted":true,"pathId":path_id}))
     })())
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1806,7 +1839,7 @@ pub fn get_learning_path(payload: Option<Value>) -> Envelope<Value> {
         let ai_guidance = llm_generate(
             &c,
             format!(
-                "你是 CareerCraft 的学习路径规划助手。技能：{}；当前职业身份：{}；目标岗位：{}；职业定位：{}；路径来源：{}。\n只输出一行中文，不超过 80 个汉字，严格使用格式：重点：<一句学习重点>；实践：<一个可验证的小任务>。\n不要解释原因，不要复述用户信息，不要使用标题、Markdown、编号或列表，不要提供链接、课程、证书，不要虚构经历或成果。",
+                "你是 CareerCraft 的学习路径规划助手。技能：{}；当前职业身份：{}；目标岗位：{}；职业定位：{}；路径来源：{}。\n只输出一行中文，不超过 48 个汉字，严格使用格式：重点：<短语>；实践：<一个可验证动作>。\n不要解释或复述上下文。禁止井号、星号、项目符号、Markdown、标题、编号、列表、链接、课程和证书；不要虚构经历或成果。",
                 skill.name,persona_name,target_roles,positioning,origin
             ),
         );
@@ -2580,10 +2613,12 @@ pub(crate) mod tests {
     }
     #[test]
     fn learning_guidance_is_compact_and_rejects_model_links() {
-        let verbose = format!("重点：理解核心概念；实践：完成一个可验证的小任务。 {}", "补充说明 ".repeat(40));
+        let verbose = format!("### 重点：理解核心概念；**实践**：完成一个可验证的小任务。 {}", "补充说明 ".repeat(40));
         let compact = compact_learning_guidance(&verbose).unwrap();
-        assert!(compact.chars().count() <= 121);
+        assert!(compact.chars().count() <= 73);
         assert!(!compact.contains('\n'));
+        assert!(!compact.contains('#'));
+        assert!(!compact.contains('*'));
         assert!(compact.ends_with('…'));
         assert!(compact_learning_guidance("重点：阅读 https://example.com；实践：总结").is_none());
         assert!(compact_learning_guidance("   \n  ").is_none());
@@ -2873,9 +2908,11 @@ pub(crate) mod tests {
             "CONFLICT"
         );
         {
+            let stale_delete = value(delete_learning_path(Some(json!({"pathId":"lp1","expectedVersion":1}))));
+            assert_eq!(stale_delete["error"]["code"], "CONFLICT");
+            let deleted = value(delete_learning_path(Some(json!({"pathId":"lp1","expectedVersion":3}))));
+            assert_eq!(deleted["success"], true);
             let c = connection().unwrap();
-            c.execute("DELETE FROM learning_paths WHERE id='lp1'", [])
-                .unwrap();
             let after_path:(Option<String>,Option<String>,String)=c.query_row("SELECT item_id,experience_id,completion_note_snapshot FROM learning_conversions",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
             assert_eq!(
                 after_path,

@@ -890,6 +890,7 @@ pub fn run() {
             reset_reframe,
             get_learning_path,
             get_learning_paths_by_source,
+            delete_learning_path,
             get_skill_graph,
             get_skill_resources,
             search_skills,
