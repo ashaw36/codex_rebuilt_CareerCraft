@@ -24,7 +24,7 @@
     "@tauri-apps/cli": "^2.8.0",
     "@vitest/coverage-v8": "^3.2.4",
     "jsdom": "^26.1.0",
-    "typescript": "^5.8.3",
+    "typescript": "^7.0.2",
     "vite": "^7.0.0",
     "vitest": "^3.2.4"
   }
